@@ -4,17 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>RIG//LAB — термостенд ПК-сборок · LLM · WebGL</title>
-<meta name="description" content="Симулятор конфигураций ПК: энергия, термодинамика корпуса, скорость LLM, рекорды сборок.">
+<meta name="description" content="Офлайн-симулятор конфигураций ПК: энергия, термодинамика корпуса, скорость LLM, рекорды сборок. Без внешних зависимостей.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338E1FF'/%3E%3Cstop offset='1' stop-color='%238B5CF6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 3 28 9v14L16 29 4 23V9z' fill='none' stroke='url(%23g)' stroke-width='2.4'/%3E%3Cpath d='M4 9l12 6 12-6M16 15v14' fill='none' stroke='url(%23g)' stroke-width='2'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;900&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
-<script type="importmap">
-{"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-}}
-</script>
+<style>
+/* Офлайн-шрифты: системные стеки с кириллицей, без веб-загрузок.
+   Размещено ПОСЛЕ ссылки на style.css — переопределяет шрифтовые переменные. */
+:root{
+  --fD:'Bahnschrift','Avenir Next Condensed','Segoe UI Variable Display','Segoe UI',system-ui,sans-serif;
+  --fB:'Segoe UI Variable Text','Segoe UI',system-ui,-apple-system,'Helvetica Neue',sans-serif;
+  --fM:'Cascadia Code','Consolas','SF Mono','Menlo',ui-monospace,monospace;
+}
+</style>
 </head>
 <body data-view="stage">
 <div id="bgfx" aria-hidden="true"></div>
@@ -183,10 +184,10 @@
     <details class="srv">
       <summary>🖧 LAN-сервер рекордов <span id="lanDot" class="dot off"></span><span id="lanText" class="fine">локальный режим</span></summary>
       <div class="srv-body">
-        <p>GitHub Pages статичен, поэтому рекорды хранятся в браузере. Чтобы собирать рекорды всей локальной сети, запустите нулевой по зависимостям сервер из репозитория:</p>
+        <p>Рекорды хранятся в браузере. Чтобы собирать рекорды всей локальной сети, запустите нулевой по зависимостям сервер из репозитория:</p>
         <pre id="srvCmd">node server.js   # порт 8080, раздаёт сайт + /api/records</pre>
         <div class="rowc"><button id="btnCopyCmd" class="btn mini">Копировать команду</button><a class="btn mini" href="server.js" download>Скачать server.js</a></div>
-        <p class="fine">Откройте напечатанный адрес вида <b>http://192.168.x.x:8080</b> на всех машинах сети — рекорды синхронизируются автоматически. Со страницы https:// к http:// браузер не пустит запрос (mixed content), поэтому заходите по LAN-адресу.</p>
+        <p class="fine">Откройте напечатанный адрес вида <b>http://192.168.x.x:8080</b> на всех машинах сети — рекорды синхронизируются автоматически. Интернет не нужен.</p>
         <div class="rowc"><input id="srvUrl" placeholder="Адрес сервера (пусто = этот же хост)"><button id="btnSrvTest" class="btn mini">Проверить</button></div>
         <div id="srvWarn" class="fine warn"></div>
       </div>
