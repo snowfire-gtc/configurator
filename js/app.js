@@ -1,0 +1,576 @@
+// Оркестратор: состояние → резолв → совместимость → энергия → CFD → перф → UI/3D/рекорды.
+import { GPUS,gpuById } from './data/gpus.js';
+import { CPUS,cpuById } from './data/cpus.js';
+import { MOTHERBOARDS,mbById } from './data/motherboards.js';
+import { RAM_KITS,ramById,kitGB } from './data/ram.js';
+import { PSUS,psuById } from './data/psus.js';
+import { SSDS,ssdById } from './data/ssds.js';
+import { FANS,fanById } from './data/fans.js';
+import { CASES,caseById } from './data/cases.js';
+import { COOLERS,coolerById } from './data/coolers.js';
+import { LLMS,REQUIRED_IDS,QUANTS } from './data/llms.js';
+import { computeLayout } from './engine/layout.js';
+import { computePower } from './engine/power.js';
+import { checkCompat,quickFit } from './engine/compat.js';
+import { ThermalSim,cmap,TAMB } from './engine/thermal.js';
+import { computePerf } from './engine/perf.js';
+import { CATS,computeScores } from './engine/score.js';
+import { Records } from './records.js';
+import { AudioBus } from './audio.js';
+import { $,esc,fmtN,fmtR,kg,debounce,toast,openModal,closeModal,bindModals,b64e,b64d,download,copyText,I } from './ui.js';
+
+const CATMETA=[
+ {key:'gpus',label:'GPU',icon:'gpu',data:GPUS,multi:4},
+ {key:'cpus',label:'CPU',icon:'cpu',data:CPUS},
+ {key:'motherboards',label:'Плата',icon:'mb',data:MOTHERBOARDS},
+ {key:'ram',label:'RAM',icon:'ram',data:RAM_KITS,multi:8},
+ {key:'psus',label:'БП',icon:'psu',data:PSUS},
+ {key:'ssds',label:'SSD',icon:'ssd',data:SSDS,multi:6},
+ {key:'fans',label:'Вентиляторы',icon:'fan',data:FANS,multi:99},
+ {key:'cases',label:'Корпус',icon:'case',data:CASES},
+ {key:'coolers',label:'Охлаждение',icon:'water',data:COOLERS},
+];
+const byId={gpus:gpuById,cpus:cpuById,motherboards:mbById,ram:ramById,psus:psuById,ssds:ssdById,fans:fanById,cases:caseById,coolers:coolerById};
+const DEFAULT={v:1,name:'Стартовый стенд',case:'h7flow',mb:'x670e-hero',cpu:'7800x3d',cooler:'lf3-360',psu:'rm1000x',
+ gpus:['4090'],ram:['d5-2x24-6400'],ssds:['990pro-2'],
+ fans:{front:{fan:'p14max',count:3},rear:{fan:'nfa14',count:1}},bridge:false,
+ set:{quant:'q4',ctx:8192,scheme:'auto',fan:60,load:'llm',particles:1800,slice:{on:true,axis:'x',pos:0.45,mode:'t'},wire:false,orbit:true,quality:'high',sound:true}};
+const PRESETS=[
+ {id:'whisper',name:'Шёпот-ITX',desc:'NR200P + 7800X3D + RTX 4070, СЖО 240 и Noctua на 45%. Тишина как библиотека.',state:{...DEFAULT,name:'Шёпот-ITX',case:'nr200p',mb:'b650ei',cpu:'7800x3d',cooler:'lf3-240',psu:'sf750',gpus:['4070'],ram:['d5-2x16-6000'],ssds:['sn770-1'],fans:{top:{fan:'nfa12',count:2},rear:{fan:'nfa8',count:1}},set:{...DEFAULT.set,fan:45}}},
+ {id:'budget',name:'Народный монстр',desc:'AP201 + Ryzen 7600 + RTX 3060 12GB. Максимум токенов за минимум рублей.',state:{...DEFAULT,name:'Народный монстр',case:'ap201',mb:'b650m',cpu:'7600',cooler:'ak620',psu:'pf600',gpus:['3060'],ram:['d5-2x16-6000'],ssds:['nv2-1'],fans:{top:{fan:'p12max',count:3},rear:{fan:'p12max',count:1},bottom:{fan:'p12max',count:2}},set:{...DEFAULT.set,fan:65}}},
+ {id:'nvlink',name:'NVLink-дуэт',desc:'2× RTX 3090 Turbo + мост NVLink 112 ГБ/с: тензорный параллелизм 48 ГБ.',state:{...DEFAULT,name:'NVLink-дуэт',case:'enthoo2',mb:'x670e-hero',cpu:'9950x',cooler:'lf3-360',psu:'tx1300',gpus:['3090-turbo','3090-turbo'],bridge:true,ram:['d5-2x32-6000'],ssds:['990pro-4'],fans:{front:{fan:'p14max',count:3},rear:{fan:'nfa14',count:1}},set:{...DEFAULT.set,fan:70,scheme:'tensor'}}},
+ {id:'server',name:'SP5-сервер',desc:'EPYC 9654 + 2× A100 NVLink600 + 768 ГБ RDIMM. R1-671B живёт в RAM.',state:{...DEFAULT,name:'SP5-сервер',case:'sc747',mb:'h13ssl',cpu:'epyc9654',cooler:'eisbaer360',psu:'ax1600i',gpus:['a100','a100'],bridge:true,ram:['d5-rdimm-12x64'],ssds:['t705-4','990pro-4'],fans:{rear:{fan:'f8',count:2},top:{fan:'p12max',count:2}},set:{...DEFAULT.set,fan:85,scheme:'tensor'}}},
+ {id:'pocket',name:'Карманная ракета',seedOnly:true,desc:'Terra 10.4 л + RTX 4070: рекорд компактной мощи.',state:{...DEFAULT,name:'Карманная ракета',case:'terra',mb:'b650ei',cpu:'7600',cooler:'axp90',psu:'sf750',gpus:['4070'],ram:['d5-2x16-6000'],ssds:['sn770-1'],fans:{bottom:{fan:'nfa12',count:1}},set:{...DEFAULT.set,fan:55}}},
+ {id:'eco',name:'Эко-стенд',seedOnly:true,desc:'4070 на 40% вентиляторов: токены на ватт.',state:{...DEFAULT,name:'Эко-стенд',case:'nr200p',mb:'b650ei',cpu:'7800x3d',cooler:'lf3-240',psu:'sf750',gpus:['4070'],ram:['d5-2x16-6000'],ssds:['nv2-1'],fans:{top:{fan:'nfa12',count:2},rear:{fan:'nfa8',count:1}},set:{...DEFAULT.set,fan:40}}},
+];
+let state=loadState(),viewer=null,sim=null,simVer=0,cur={B:null,pw:null,perf:null,compat:[],scores:null};
+let ui={cat:'gpus',search:'',sort:'def',fitOnly:false};
+const records=new Records({});
+function loadState(){
+  try{if(location.hash.length>4){const s=JSON.parse(b64d(location.hash.slice(1)));if(s.v===1)return s;}}catch(e){}
+  try{const s=JSON.parse(localStorage.getItem('riglab.state'));if(s?.v===1)return s;}catch(e){}
+  return structuredClone(DEFAULT);
+}
+const persist=debounce(()=>{try{localStorage.setItem('riglab.state',JSON.stringify(state));}catch(e){}},400);
+function resolve(st){
+  const B={case:caseById(st.case),mb:mbById(st.mb),cpu:cpuById(st.cpu),cooler:coolerById(st.cooler),psu:psuById(st.psu),
+    gpus:st.gpus.map(gpuById).filter(Boolean),ramKits:st.ram.map(ramById).filter(Boolean),ssds:st.ssds.map(ssdById).filter(Boolean),
+    bridge:st.bridge?(st.gpus.length===2?(gpuById(st.gpus[0])?.nvlink?'nvlink':'sli'):false):false,set:st.set};
+  B.fanGroups=(B.case?.mounts||[]).map(m=>{const f=st.fans[m.id];const fan=f?.fan?fanById(f.fan):null;
+    return {mount:m,fan,count:Math.min(f?.count||0,maxCount(m,fan?.size))};});
+  B.price=(B.case?.price||0)+(B.mb?.price||0)+(B.cpu?.price||0)+(B.cooler?.price||0)+(B.psu?.price||0)
+    +B.gpus.reduce((a,g)=>a+g.price,0)+B.ramKits.reduce((a,k)=>a+k.price,0)+B.ssds.reduce((a,s)=>a+s.price,0)
+    +B.fanGroups.reduce((a,g)=>a+(g.fan?g.fan.price*g.count:0),0)+(B.bridge==='nvlink'?8000:B.bridge==='sli'?2500:0);
+  B.weightG=(B.case?.weightG||0)+(B.mb?.weightG||0)+(B.cpu?.weightG||0)+(B.cooler?.weightG||0)+(B.psu?.weightG||0)
+    +B.gpus.reduce((a,g)=>a+g.weightG,0)+B.ramKits.reduce((a,k)=>a+k.weightG,0)+B.ssds.reduce((a,s)=>a+s.weightG,0)
+    +B.fanGroups.reduce((a,g)=>a+(g.fan?g.fan.weightG*g.count:0),0)+(B.bridge?90:0);
+  B.layout=computeLayout(B);
+  return B;
+}
+function maxCount(m,size){if(!size)return m.max;if(size===140&&m.max>2&&m.face==='front')return Math.min(m.max,3);return m.max;}
+async function pipeline(st,{withThermal=true}={}){
+  const B=resolve(st);
+  const compat=checkCompat(B);
+  const pw=computePower(B,st.set);
+  let thermal=null;
+  if(withThermal){const s=new ThermalSim(B,B.layout,pw);await s.solve();thermal=s;}
+  const perf=computePerf(B,pw,thermal,st.set);
+  const scores=computeScores(B,pw,perf,compat);
+  return {B,pw,perf,compat,scores,thermal};
+}
+const recompute=debounce(()=>runPipeline(false),140);
+const recomputeSettings=debounce(()=>runPipeline(true),120);
+async function runPipeline(settingsOnly){
+  const ver=++simVer;
+  const B=resolve(state);
+  const compat=checkCompat(B);
+  const pw=computePower(B,state.set);
+  const perf0=computePerf(B,pw,sim&&!settingsOnly?sim:null,state.set);
+  cur={B,pw,perf:perf0,compat,scores:computeScores(B,pw,perf0,compat)};
+  renderTop();renderAnalysis();renderCompatBanner();renderLib();
+  viewer?.setPower(pw);viewer?.setSettings({...state.set,_pw:pw});
+  if(!settingsOnly)viewer?.rebuild(B,B.layout,pw,state.set,compat.filter(i=>i.sev==='err').flatMap(i=>i.parts));
+  AudioBus.setLevels(pw.rpm,B.fanGroups.reduce((a,g)=>a+g.count,0)+(B.cooler?.type==='aio'?B.cooler.radMM/120:0),B.cooler?.type==='aio');
+  $('#simStatus').hidden=false;
+  if(sim)sim.cancelled=true;
+  const s=new ThermalSim(B,B.layout,pw);sim=s;
+  viewer?.setField(s);
+  await s.solve();
+  if(ver!==simVer||s.cancelled)return;
+  $('#simStatus').hidden=true;
+  const perf=computePerf(B,pw,s,state.set);
+  cur={B,pw,perf,compat,scores:computeScores(B,pw,perf,compat)};
+  renderTop();renderAnalysis();renderHudTemps();
+  viewer?.refreshSlice();
+  persist();
+}
+/* ── рендер: топ ── */
+function bump(el,val){if(el.textContent!==val){el.textContent=val;const c=el.closest('.chip');c.classList.remove('bump');void c.offsetWidth;c.classList.add('bump');}}
+function renderTop(){
+  bump($('#chipW'),fmtN(cur.pw.wall));bump($('#chipDb'),fmtN(cur.pw.noise.total,1));
+  bump($('#chipPrice'),fmtN(cur.B.price));bump($('#chipKg'),(cur.B.weightG/1000).toFixed(1));
+  $('#sumPrice').textContent=fmtR(cur.B.price);$('#sumKg').textContent='общий вес '+(cur.B.weightG/1000).toFixed(2)+' кг';
+  if(document.activeElement!==$('#buildName'))$('#buildName').value=state.name;
+}
+/* ── библиотека ── */
+function renderRail(){
+  $('#catRail').innerHTML=CATMETA.map(c=>`<button class="cat ${ui.cat===c.key?'on':''}" data-cat="${c.key}">${I(c.icon)}${c.label}<span class="n">${c.data.length}</span></button>`).join('');
+}
+function specLine(cat,it){
+  switch(cat){
+    case 'gpus':return `${it.vramGB} ГБ · ${it.bwGBs} ГБ/с · FP32 ${it.fp32} TF · ${it.tdp} Вт · ${it.lenMM}×${it.widthMM} мм · ${it.slots} слот.`;
+    case 'cpus':return `${it.socket} · ${it.cores}C/${it.threads}T · ${it.boostGHz} ГГц · ${it.tdp} Вт · ${it.channels} кан. ${it.memTypes.join('/')}`;
+    case 'motherboards':return `${it.socket} · ${it.form} · ${it.memSlots}×${it.memType} · ${it.pcie.filter(s=>s.x>=8).length}×x16 · M.2×${it.m2} · ${it.lan}`;
+    case 'ram':return `${kitGB(it)} ГБ (${it.sticks}×${it.perStickGB}) · ${it.speed} MT/s CL${it.cl} · ${it.heightMM} мм${it.ecc?' · ECC':''}${it.rdimm?' RDIMM':''}`;
+    case 'psus':return `${it.watts} Вт · 80+ ${it.rating} · ${it.form} ${it.lenMM} мм · 8-pin×${it.pcie8}${it.vhpwr?' · 12VHPWR×'+it.vhpwr:''}`;
+    case 'ssds':return `${it.capGB>=1000?(it.capGB/1000)+' ТБ':it.capGB+' ГБ'} · ${it.iface==='m2'?'M.2 Gen'+it.gen:'SATA'} · ${it.readMBs}/${it.writeMBs} МБ/с`;
+    case 'fans':return `${it.size}×${it.thickMM} мм · ${it.maxRPM} rpm · ${it.cfm} CFM · ${it.mmH2O} ммH₂O · ${it.dbaMax} дБА`;
+    case 'cases':return `${it.liters} л · ${it.supports.join('/')} · GPU≤${it.maxGPUMM} · кулер≤${it.maxCoolerMM} мм · airflow ${it.airflow}`;
+    case 'coolers':return it.type==='air'?`Воздух · ${it.heightMM} мм · ${it.capW} Вт · RAM≤${it.ramClearMM} мм`:`СЖО ${it.radMM} мм (${it.radThickMM}+${it.fanThickMM} мм) · ${it.capW} Вт${it.gpuCooled?' · +GPU':''}`;
+  }
+}
+function tags(cat,it){
+  const t=[];
+  if(cat==='gpus'){if(it.nvlink)t.push(['cy','NVLink '+it.nvlink]);if(it.sli)t.push(['','SLI']);if(it.passive)t.push(['hot','пассив']);if(it.tensor>it.fp32*1.5)t.push(['ok','Tensor']);}
+  if(cat==='cpus'){t.push(['',it.brand]);if(it.channels>2)t.push(['cy',it.channels+'-канал']);if(it.ecc)t.push(['ok','ECC']);if(it.igpu)t.push(['','iGPU']);}
+  if(cat==='motherboards'){t.push(['',it.form]);if(it.bifurc)t.push(['cy','x8/x8']);if(it.rdimmOnly)t.push(['hot','RDIMM']);}
+  if(cat==='ram'){if(it.rgb)t.push(['cy','RGB']);if(it.rdimm)t.push(['hot','RDIMM']);}
+  if(cat==='cases'){if(it.bench)t.push(['hot','открытый']);if(it.airflow>=0.94)t.push(['ok','mesh']);}
+  if(cat==='coolers')t.push([it.type==='aio'?'cy':'',it.type==='aio'?'СЖО':'воздух']);
+  return t;
+}
+function powerMetric(cat,it){
+  return {gpus:it.tensor,cpus:it.cores*it.boostGHz,motherboards:it.vrm,ram:it.speed*it.sticks,psus:it.watts,ssds:it.readMBs,fans:it.cfm,cases:1/it.liters,coolers:it.capW}[cat]||0;
+}
+function isSel(cat,it){
+  if(cat==='gpus')return state.gpus.includes(it.id);
+  if(cat==='ram')return state.ram.includes(it.id);
+  if(cat==='ssds')return state.ssds.includes(it.id);
+  if(cat==='fans')return Object.values(state.fans).some(f=>f.fan===it.id);
+  return state[{cpus:'cpu',motherboards:'mb',psus:'psu',cases:'case',coolers:'cooler'}[cat]]===it.id;
+}
+function renderLib(){
+  renderRail();
+  const meta=CATMETA.find(c=>c.key===ui.cat);
+  let list=[...meta.data];
+  if(ui.search)list=list.filter(x=>x.name.toLowerCase().includes(ui.search));
+  if(ui.fitOnly)list=list.filter(x=>quickFit(ui.cat,x,cur.B));
+  if(ui.sort==='priceA')list.sort((a,b)=>a.price-b.price);
+  else if(ui.sort==='priceD')list.sort((a,b)=>b.price-a.price);
+  else if(ui.sort==='power')list.sort((a,b)=>powerMetric(ui.cat,b)-powerMetric(ui.cat,a));
+  else if(ui.sort==='year')list.sort((a,b)=>(b.year||0)-(a.year||0));
+  $('#libCount').textContent=list.length+' из '+meta.data.length;
+  $('#libList').innerHTML=list.map(it=>{
+    const fit=quickFit(ui.cat,it,cur.B);
+    return `<div class="ccard ${isSel(ui.cat,it)?'sel':''} ${fit?'':'unfit'}" data-pick="${it.id}">
+      <div class="cc-top"><div class="cc-name">${esc(it.name)}</div><button class="cc-info" data-info="${it.id}" title="Подробно">ⓘ</button></div>
+      <div class="cc-spec">${esc(specLine(ui.cat,it))}</div>
+      <div class="cc-tags">${tags(ui.cat,it).map(([c,s])=>`<span class="tag ${c}">${esc(s)}</span>`).join('')}</div>
+      <div class="cc-bottom"><span class="cc-price">${fmtR(it.price)}</span><span class="cc-w">${it.weightG} г</span>
+      <span class="cc-fit">${fit?'<span class="tag ok">✓ встанет</span>':'<span class="tag bad">⚠ конфликт</span>'}</span></div></div>`;
+  }).join('')||'<div class="empty-note">Ничего не найдено</div>';
+  renderTray();
+}
+function renderTray(){
+  const el=$('#libTray');const cat=ui.cat;let h='';
+  if(cat==='gpus'&&state.gpus.length){
+    h=`<div class="tray"><h4>GPU в сборке · ${state.gpus.length}/4 · порядок = стадии конвейера</h4><div class="tray-chips">${state.gpus.map((id,i)=>{
+      const g=gpuById(id);return `<span class="tchip" draggable="true" data-gi="${i}"><span class="ord"><button data-gmove="${i}:-1">▲</button><button data-gmove="${i}:1">▼</button></span>${esc(g?.name||id)}<button class="x" data-gdel="${i}">✕</button></span>`;}).join('')}</div>
+      ${bridgeUI()}</div>`;
+  }
+  if(cat==='ram'&&state.ram.length){
+    const used=state.ram.reduce((a,id)=>a+(ramById(id)?.sticks||0),0),slots=cur.B.mb?.memSlots||0;
+    h=`<div class="tray"><h4>Комплекты · ${used}/${slots} DIMM · ${fmtN(state.ram.reduce((a,id)=>a+kitGB(ramById(id)||{sticks:0,perStickGB:0}),0))} ГБ</h4><div class="tray-chips">${state.ram.map((id,i)=>`<span class="tchip">${esc(ramById(id)?.name||id)}<button class="x" data-rdel="${i}">✕</button></span>`).join('')}</div></div>`;
+  }
+  if(cat==='ssds'&&state.ssds.length){
+    h=`<div class="tray"><h4>Накопители · M.2 ${state.ssds.filter(id=>ssdById(id)?.iface==='m2').length}/${cur.B.mb?.m2||0} · SATA ${state.ssds.filter(id=>ssdById(id)?.iface==='sata').length}/${cur.B.mb?.sata||0}</h4><div class="tray-chips">${state.ssds.map((id,i)=>`<span class="tchip">${esc(ssdById(id)?.name||id)}<button class="x" data-sdel="${i}">✕</button></span>`).join('')}</div></div>`;
+  }
+  if(cat==='fans'){
+    h=`<div class="tray"><h4>Посадочные места корпуса</h4>${(cur.B.case?.mounts||[]).map(m=>{
+      const fg=cur.B.fanGroups.find(g=>g.mount.id===m.id);
+      const busy=cur.B.layout.radMount?.m.id===m.id;
+      const opts=FANS.filter(f=>m.sizes.includes(f.size));
+      const dir=m.dir==='in'?'вдув':'выдув';
+      return `<div class="mount-row"><span class="mn">${m.id} · ${dir}</span>
+        ${busy?'<span class="busy">занято радиатором СЖО</span>':`<select data-mfan="${m.id}"><option value="">— нет —</option>${opts.map(f=>`<option value="${f.id}" ${fg?.fan?.id===f.id?'selected':''}>${esc(f.name)}</option>`).join('')}</select>
+        <span class="step"><button data-mcount="${m.id}:-1">−</button><b>${fg?.count||0}</b><button data-mcount="${m.id}:1">+</button></span>`}</div>`;
+    }).join('')}<button class="btn mini" id="btnAutoFans">Автозаполнение тихими</button>
+    <div class="fine">Максимум мест: ${cur.B.case?.mounts.map(m=>m.id+'×'+m.max).join(' · ')||'—'}</div></div>`;
+  }
+  el.innerHTML=h;
+}
+function bridgeUI(){
+  if(state.gpus.length!==2)return '';
+  const [a,b]=[gpuById(state.gpus[0]),gpuById(state.gpus[1])];
+  const nv=a?.nvlink&&b?.nvlink,sl=a?.sli&&b?.sli;
+  if(!nv&&!sl)return '<div class="fine" style="margin-top:6px">Мост недоступен: у карт нет NVLink/SLI — обмен по PCIe.</div>';
+  return `<label class="bridge-row switch sm"><input type="checkbox" id="tglBridge" ${state.bridge?'checked':''}><span></span><em>${nv?`NVLink-мост ${Math.min(a.nvlink,b.nvlink)} ГБ/с (+8 000 ₽)`:'SLI HB мост (+2 500 ₽) — LLM не ускоряет, только игры'}</em></label>`;
+}
+/* ── анализ ── */
+function fitBadge(f){return {vram:['fit-vram','VRAM ✓'],off:['fit-off','VRAM→RAM'],ram:['fit-ram','RAM · CPU'],no:['fit-no','НЕ ПОМЕЩАЕТСЯ']}[f];}
+function barW(v,max){return Math.min(100,Math.log(1+Math.max(0,v))/Math.log(1+max)*100).toFixed(1)+'%';}
+function renderAnalysis(){
+  const {perf,pw,compat,B}=cur;
+  $('#llmRows').innerHTML=perf.rows.map(r=>{
+    const [cls,txt]=fitBadge(r.fit);
+    return `<div class="llm-row"><div class="lr-top"><span class="lr-name">${r.m.star?'★ ':''}${esc(r.m.name)}</span>
+      <span class="lr-arch">${r.m.arch} · ${r.m.paramsB}B${r.m.activeB!==r.m.paramsB?'/'+r.m.activeB+'B act':''} · нужно ${fmtN(r.needGB,1)} ГБ</span>
+      <span class="lr-fit ${cls}">${txt}${r.fit==='off'?' '+Math.round(r.spill*100)+'%':''}</span></div>
+      <div class="lr-bars"><span class="bl">prefill</span><div class="bar"><span class="pf" style="width:${barW(r.prefill,6000)}"></span></div><b class="bv">${fmtN(r.prefill)} t/s</b>
+      <span class="bl">генер.</span><div class="bar"><span class="gn" style="width:${barW(r.gen,300)}"></span></div><b class="bv">${fmtN(r.gen,1)} t/s</b></div>
+      ${r.note?`<div class="lr-note">${esc(r.note)}</div>`:''}</div>`;
+  }).join('');
+  $('#tileFp32').textContent=fmtN(perf.totals.fp32,1);$('#tileFp64').textContent=fmtN(perf.totals.fp64,2);$('#tileRt').textContent=fmtN(perf.totals.rt,1);
+  $('#barFp32').style.width=barW(perf.totals.fp32,300);$('#barFp64').style.width=barW(perf.totals.fp64,40);$('#barRt').style.width=barW(perf.totals.rt,120);
+  const thr=[];if(perf.throttle.cpu<0.99)thr.push(`CPU −${Math.round((1-perf.throttle.cpu)*100)}%`);
+  if(perf.throttle.gpu<0.99)thr.push(`GPU −${Math.round((1-perf.throttle.gpu)*100)}%`);
+  $('#throttleNote').innerHTML=thr.length?`<div class="thr">🔥 Троттлинг: ${thr.join(' · ')} — усильте охлаждение или обороты</div>`:'';
+  $('#gpuContrib').innerHTML=perf.contrib.map(c=>`<div><span>${esc(c.name)}</span><span>${fmtN(c.fp32,1)} / ${fmtN(c.fp64,2)} / ${fmtN(c.rt,1)}</span></div>`).join('')
+    +(B.cpu?`<div><span>${esc(B.cpu.name)} (CPU)</span><span>${fmtN(perf.cpuFp32,1)} / ${fmtN(perf.cpuFp32/2,2)} / 0.02</span></div>`:'');
+  const n=pw.noise;
+  $('#energyBox').innerHTML=`<div class="en-grid">
+    <div class="en-big w"><b>${fmtN(pw.wall)} Вт</b><i>из розетки · КПД ${Math.round(pw.eff*100)}%</i></div>
+    <div class="en-big n"><b>${fmtN(n.total,1)} дБА</b><i class="noise-desc">${n.desc}</i></div></div>
+    <div class="en-line"><span>DC-нагрузка</span><b>${fmtN(pw.dc)} Вт</b></div>
+    <div class="en-line"><span>CPU / GPU</span><b>${fmtN(pw.cpuW)} / ${fmtN(pw.gpuW)} Вт</b></div>
+    <div class="en-line"><span>RAM+SSD+плата+вент.</span><b>${fmtN(pw.ramW+pw.ssdW+pw.mbW+pw.fanW+pw.pumpW)} Вт</b></div>
+    <div class="en-line"><span>Приток воздуха</span><b>${fmtN(pw.intakeM3h)} м³/ч</b></div>
+    <div class="en-line"><span>Электричество (5.5 ₽/кВт·ч)</span><b>${fmtN(pw.rubPerHour,1)} ₽/час</b></div>
+    ${n.src.filter(s=>s.dba>1).sort((a,b)=>b.dba-a.dba).slice(0,4).map(s=>`<div class="en-line"><span>♪ ${esc(s.name)}</span><b>${fmtN(s.dba,1)} дБА</b></div>`).join('')}`;
+  $('#compatList').innerHTML=compat.length?compat.map(i=>`<div class="issue ${i.sev}"><span class="ii">${i.sev==='err'?'⛔':i.sev==='warn'?'⚠️':'ℹ️'}</span><span>${esc(i.msg)}</span></div>`).join(''):'<div class="allok">✓ Всё совместимо — габариты, питание и сокеты в норме</div>';
+  renderPorts();renderMemory();renderHudTemps();
+  const canSubmit=cur.scores.eligible;
+  $('#btnSubmit2').disabled=!canSubmit;
+  $('#btnSubmit2').title=canSubmit?'Отправить в таблицу рекордов':'Сначала исправьте ошибки совместимости';
+}
+function renderPorts(){
+  const {B}=cur,mb=B.mb;if(!mb){$('#portsBox').innerHTML='<div class="empty-note">Выберите плату</div>';return;}
+  const u=mb.usb,fu={a3:(mb.frontUSB.a3||0)+(B.case?.frontUSB.a3||0),c:(mb.frontUSB.c||0)+(B.case?.frontUSB.c||0)};
+  const chips=(arr)=>arr.filter(Boolean).map(([s,c])=>`<span class="pchip ${c||''}">${s}</span>`).join('');
+  const m2u=B.ssds.filter(s=>s.iface==='m2').length,sau=B.ssds.filter(s=>s.iface==='sata').length;
+  const x16=mb.pcie.filter(s=>s.x>=8);
+  const groupsUsed=B.fanGroups.filter(g=>g.count>0).length;
+  let h=`<div class="port-group"><h5>Задняя панель</h5><div class="port-chips">${chips([
+    [u.a2?`USB-A 2.0 ×${u.a2}`:''],[u.a3?`USB-A 3.2 ×${u.a3}`:''],[u.c10?`USB-C 10G ×${u.c10}`:''],[u.c20?`USB-C 20G ×${u.c20}`:''],[u.tb?`TB4/USB4 ×${u.tb}`:''],['RJ45 '+mb.lan],[mb.wifi?'Wi-Fi':'',''],['Audio 7.1']])}</div></div>`;
+  h+=`<div class="port-group"><h5>Передняя панель корпуса</h5><div class="port-chips">${chips([[fu.a3?`USB-A ×${fu.a3}`:''],[fu.c?`USB-C ×${fu.c}`:'']])||'—'}</div></div>`;
+  h+=`<div class="port-group"><h5>Видеовыходы</h5><div class="port-chips">${B.gpus.length?chips([[`DP 1.4/2.1 ×${3*B.gpus.length}`,'used'],[`HDMI 2.1 ×${B.gpus.length}`,'used']]):B.cpu?.igpu?chips([['DP/HDMI с платы','used']]):'<span class="pchip full">нет видеовыхода</span>'}</div></div>`;
+  h+=`<div class="port-group"><h5>Накопители</h5><div class="port-chips">${chips([[`M.2 ${m2u}/${mb.m2}`,m2u>=mb.m2?'full':m2u?'used':''],[`SATA ${sau}/${mb.sata}`,sau>=mb.sata?'full':sau?'used':''],[`Бays 2.5″ ${B.case?.sataBays||0}`]])}</div></div>`;
+  h+=`<div class="port-group"><h5>PCIe</h5><div class="port-chips">${mb.pcie.map((s,i)=>{
+    const gi=x16.indexOf(s);const g=gi>=0?B.gpus[gi]:null;
+    const lanes=g&&B.gpus.length>1&&mb.bifurc&&gi<2?'x8':('x'+s.x);
+    return `<span class="pchip ${g?'used':''}">Gen${s.gen} ${lanes}${g?' → '+esc(g.name.replace('GeForce ','')):''}</span>`;}).join('')}</div>
+    ${B.gpus.length>1?`<div class="fine" style="margin-top:4px">Интерконнект: ${esc(cur.perf.linkName)}${B.bridge?' · мост установлен':''}</div>`:''}</div>`;
+  h+=`<div class="port-group"><h5>Охлаждение</h5><div class="port-chips">${chips([[`FAN-разъёмы ${groupsUsed}/${mb.fanHeaders}`,groupsUsed>mb.fanHeaders?'full':'used'],[mb.pumpHeader?'PUMP/AIO ✓':'PUMP —'],['ARGB 5V ×3']])}</div></div>`;
+  $('#portsBox').innerHTML=h;
+}
+function renderMemory(){
+  const {B}=cur,mb=B.mb;if(!mb||!B.ramKits.length){$('#memBox').innerHTML='<div class="empty-note">Память не установлена</div>';return;}
+  const ch=mb.channels,spc=mb.memSlots/ch;
+  const sticks=[];B.ramKits.forEach((k,ki)=>{for(let i=0;i<k.sticks;i++)sticks.push({k,ki});});
+  const grid=Array.from({length:ch},()=>Array(spc).fill(null));
+  sticks.forEach((s,i)=>{const c=i%ch,d=Math.floor(i/ch);if(d<spc)grid[c][d]=s;});
+  const popCh=grid.filter(c=>c.some(Boolean)).length;
+  const caps=grid.map(c=>c.reduce((a,s)=>a+(s?s.k.perStickGB:0),0));
+  const uniform=caps.every(c=>c===caps[0]);
+  const mode=popCh===0?'—':popCh===1?'Одноканальный ⚠':uniform?`${popCh}-канальный ✓`:'Flex-режим (разные объёмы)';
+  const bw=cur.perf.ramBW;
+  const ecc=B.ramKits.every(k=>k.ecc)&&mb.ecc&&B.cpu?.ecc;
+  const colors=['#38E1FF','#8B5CF6','#9BE830','#FFB020','#FF5A3C','#3D7BFF','#38BDF8','#F472B6'];
+  $('#memBox').innerHTML=`<div class="mem-badges">
+    <span class="tag ${popCh>1&&uniform?'ok':'bad'}">${mode}</span><span class="tag cy">${fmtN(bw,0)} ГБ/с</span>
+    <span class="tag">${fmtN(B.ramKits.reduce((a,k)=>a+kitGB(k),0))} ГБ всего</span><span class="tag ${ecc?'ok':''}">${ecc?'ECC активна':'non-ECC'}</span>
+    <span class="tag">${Math.min(...B.ramKits.map(k=>k.speed))} MT/s</span></div>
+    <div class="mem-diagram">${grid.map((c,i)=>`<div class="mem-ch"><h6>CH ${String.fromCharCode(65+i)}</h6>${c.map(s=>s?`<div class="mem-slot f" style="background:${colors[s.ki%colors.length]}">${s.k.perStickGB}Г</div>`:'<div class="mem-slot">пусто</div>').join('')}</div>`).join('')}</div>
+    <div class="fine">Рекомендация: равномерно по каналам (A1→B1→A2→B2). ${popCh<ch&&popCh>0?'Есть свободные каналы — добавьте модули для роста полосы.':''}</div>`;
+}
+function renderHudTemps(){
+  if(!sim)return;const st=sim.stats;
+  const chip=(lbl,t,lim)=>`<span class="tchip2"><span class="lbl">${lbl}</span><b style="color:rgb(${cmap((t-TAMB)/62).map(Math.round).join(',')})">${fmtN(t,0)}°</b>${t>lim?'<span class="flame">🔥</span>':''}</span>`;
+  $('#hudTemps').innerHTML=(cur.B.cpu?chip('CPU',st.cpuDie,92):'')+st.gpuDies.map((t,i)=>chip('GPU'+i,t,82)).join('')+chip('Выхлоп',st.exhaustT,60);
+  $('#hudAir').textContent='приток '+fmtN(cur.pw.intakeM3h)+' м³/ч';
+}
+function renderCompatBanner(){
+  const errs=cur.compat.filter(i=>i.sev==='err').length,warns=cur.compat.filter(i=>i.sev==='warn').length;
+  const b=$('#compatBanner');
+  if(errs){b.hidden=false;b.textContent=`⛔ ${errs} несовместимост${errs===1?'ь':'и'} — нажмите, чтобы открыть разбор`;}
+  else if(warns>=3){b.hidden=false;b.textContent=`⚠ ${warns} предупреждений — проверьте вкладку «Совместимость»`;}
+  else b.hidden=true;
+}
+/* ── выбор компонентов ── */
+function pick(cat,id){
+  AudioBus.tick();
+  if(cat==='gpus'){const i=state.gpus.indexOf(id);
+    if(i>=0)state.gpus.splice(i,1);
+    else{if(state.gpus.length>=4)return toast('Максимум 4 GPU','warn')&&AudioBus.err();state.gpus.push(id);}
+    if(state.gpus.length!==2)state.bridge=false;}
+  else if(cat==='ram'){const i=state.ram.indexOf(id);
+    if(i>=0)state.ram.splice(i,1);
+    else{const k=ramById(id),used=state.ram.reduce((a,x)=>a+(ramById(x)?.sticks||0),0);
+      if(used+k.sticks>(cur.B.mb?.memSlots||8))return toast('Не хватает DIMM-слотов','warn')&&AudioBus.err();
+      state.ram.push(id);}}
+  else if(cat==='ssds'){const i=state.ssds.indexOf(id);
+    if(i>=0)state.ssds.splice(i,1);else{if(state.ssds.length>=6)return toast('Максимум 6 накопителей','warn');state.ssds.push(id);}}
+  else if(cat==='fans'){const it=fanById(id);const m=cur.B.case.mounts.find(m=>m.sizes.includes(it.size)&&!(cur.B.layout.radMount?.m.id===m.id));
+    if(!m)return toast('Нет места под '+it.size+' мм в этом корпусе','warn')&&AudioBus.err();
+    state.fans[m.id]={fan:id,count:Math.min(maxCount(m,it.size),(state.fans[m.id]?.count||0)+1||maxCount(m,it.size))};
+    toast(it.name+' → '+m.id);}
+  else{const key={cpus:'cpu',motherboards:'mb',psus:'psu',cases:'case',coolers:'cooler'}[cat];
+    state[key]=id;
+    if(cat==='cases'){const c=caseById(id);const nf={};c.mounts.forEach(m=>{if(state.fans[m.id])nf[m.id]=state.fans[m.id];});state.fans=nf;}}
+  recompute();
+}
+/* ── рекорды UI ── */
+function renderRecords(){
+  $('#recTabs').innerHTML=CATS.map(c=>`<button class="rtab ${records.cat===c.key?'on':''}" data-rcat="${c.key}">${c.icon} ${c.title}</button>`).join('');
+  const cat=CATS.find(c=>c.key===records.cat);
+  $('#recHead').textContent=cat.desc+' Формула P = 10·gen⁰·⁵⁵·FP32⁰·³·(1+RT/100)⁰·¹⁵.';
+  const rows=records.top(records.cat);
+  $('#recEmpty').hidden=rows.length>0;
+  $('#recBody').innerHTML=rows.map((r,i)=>{
+    const m=r.metrics||{};
+    return `<tr class="${r.mine?'mine':''}"><td><span class="rec-rank r${i+1}">${i+1}</span></td>
+    <td><b>${esc(r.name)}</b> <span class="src-badge src-${r.origin}">${r.origin==='seed'?'эталон':r.origin==='lan'?'LAN':'локально'}</span></td>
+    <td>${esc(r.buildName)}</td>
+    <td><div class="rec-prof"><span>${fmtN(m.price)} ₽</span><span>${fmtN(m.liters,1)} л</span><span>${fmtN(m.noise,0)} дБ</span><span>${fmtN(m.gen,1)} t/s</span><span>${fmtN(m.weightKg,1)} кг</span></div></td>
+    <td class="num">${fmtN(r.scores[records.cat],2)}</td>
+    <td><div class="rec-act"><button class="btn mini" data-rload="${r.id}" title="Загрузить эту сборку в стенд">↓</button>${r.mine?`<button class="btn mini danger" data-rdel2="${r.id}" title="Удалить">✕</button>`:''}</div></td></tr>`;
+  }).join('');
+  const sc=cur.scores;
+  $('#scorePreview').innerHTML=CATS.map(c=>`<span title="${c.title}">${c.icon} ${fmtN(sc.scores[c.key],2)}</span>`).join('');
+  $('#btnSend').disabled=!sc.eligible;
+  $('#sendHint').textContent=sc.eligible?(records.online?'Сервер онлайн: рекорд улетит всей сети.':'Локальный режим: рекорд сохранится в браузере; запустите LAN-сервер для общей таблицы.'):'Исправьте ошибки совместимости — рекорды принимаются только у рабочих сборок.';
+  $('#lanDot').className='dot '+(records.online?'on':'off');
+  $('#lanText').textContent=records.online?'сервер онлайн — синхронизация':'локальный режим';
+  const lc=$('#lanChip');lc.classList.toggle('online',records.online);lc.querySelector('.dot').className='dot '+(records.online?'on':'off');
+  $('#lanChipT').textContent=records.online?'LAN: онлайн':'локально';
+  const https=location.protocol==='https:',u=records.base();
+  $('#srvWarn').textContent=https&&(!u||u.startsWith('http:'))?'⚠ Страница на https — браузер заблокирует http-запросы. Откройте сайт по LAN-адресу сервера.':'';
+}
+async function submitRecord(){
+  if(!cur.scores.eligible)return AudioBus.err();
+  const nick=($('#nick').value.trim()||'Инженер').slice(0,24);records.setNick(nick);
+  const rec={id:'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:nick,buildName:state.name.slice(0,42),ts:Date.now(),
+    scores:Object.fromEntries(Object.entries(cur.scores.scores).map(([k,v])=>[k,+v.toFixed(3)])),
+    metrics:{...cur.scores.metrics,bench:cur.scores.bench},build:JSON.parse(JSON.stringify(state))};
+  const lan=await records.submit(rec);
+  AudioBus.ok();toast(lan?'Рекорд отправлен в LAN-таблицу! 🏆':'Рекорд сохранён локально 🏆',{type:'ok'});
+  renderRecords();
+}
+/* ── сборки UI ── */
+function savedBuilds(){try{return JSON.parse(localStorage.getItem('riglab.builds')||'[]');}catch(e){return [];}}
+function setSaved(list){try{localStorage.setItem('riglab.builds',JSON.stringify(list));}catch(e){}}
+function renderBuilds(){
+  $('#presetGrid').innerHTML=PRESETS.filter(p=>!p.seedOnly).map(p=>`<button class="preset" data-preset="${p.id}"><b>${esc(p.name)}</b><div class="pd">${esc(p.desc)}</div><div class="pm" data-pm="${p.id}">…</div></button>`).join('');
+  const list=savedBuilds();
+  $('#savedList').innerHTML=list.length?list.map(b=>`<div class="saved"><div class="sn"><b>${esc(b.name)}</b><i>${new Date(b.ts).toLocaleDateString('ru-RU')} · ${fmtR(b.price||0)}</i></div>
+    <button class="btn mini" data-bload="${b.id}">Загрузить</button><button class="btn mini" data-bexp="${b.id}">JSON</button><button class="btn mini danger" data-bdel="${b.id}">✕</button></div>`).join(''):'<div class="empty-note">Пока нет сохранённых сборок</div>';
+  PRESETS.filter(p=>!p.seedOnly).forEach(async p=>{const r=await pipeline(p.state,{withThermal:false});
+    const el=document.querySelector(`[data-pm="${p.id}"]`);if(el)el.textContent=`${fmtR(r.B.price)} · ${fmtN(r.scores.scores.power,1)} балл · ${fmtN(r.pw.noise.total,0)} дБА`;});
+}
+function loadBuild(st,label){state=structuredClone(st);syncDock();runPipeline(false);toast('Загружено: '+(label||st.name),{type:'ok'});AudioBus.ok();}
+/* ── случайная сборка ── */
+function randomBuild(){
+  const rnd=a=>a[Math.floor(Math.random()*a.length)];
+  for(let tries=0;tries<60;tries++){
+    const c=rnd(CASES),mbs=MOTHERBOARDS.filter(m=>c.supports.includes(m.form));if(!mbs.length)continue;
+    const mb=rnd(mbs),cpus=CPUS.filter(x=>x.socket===mb.socket);if(!cpus.length)continue;
+    const cpu=rnd(cpus);
+    const coolers=COOLERS.filter(k=>k.sockets.includes(cpu.socket)&&(k.type==='air'?k.heightMM<=c.maxCoolerMM&&k.capW>=cpu.tdp*0.8:c.mounts.some(m=>m.rad.includes(k.radMM))));
+    if(!coolers.length)continue;const cooler=rnd(coolers);
+    const gpus=GPUS.filter(g=>g.lenMM<=c.maxGPUMM&&(!g.passive||c.airflow>=0.95)&&g.slots<=c.pcieSlots);
+    const gpu=rnd(gpus);
+    const rams=RAM_KITS.filter(k=>k.type===mb.memType&&k.sticks<=mb.memSlots&&(mb.rdimmOnly?k.rdimm:!k.rdimm)&&kitGB(k)<=mb.maxRamGB);
+    if(!rams.length)continue;const ram=rnd(rams);
+    const need=(cpu.tdp+gpu.tdp+100)*1.3;
+    const psus=PSUS.filter(p=>c.psuForms.includes(p.form)&&p.lenMM<=c.maxPSUMM&&p.watts>=need);if(!psus.length)continue;
+    const psu=rnd(psus);
+    const ssd=rnd(SSDS.filter(s=>s.iface==='m2'&&mb.m2>0));
+    const fans={};c.mounts.forEach(m=>{if(cooler.type==='aio'&&m.rad.includes(cooler.radMM))return;
+      const opts=FANS.filter(f=>m.sizes.includes(f.size));if(opts.length&&Math.random()<0.85)fans[m.id]={fan:rnd(opts).id,count:maxCount(m,rnd(opts).size)};});
+    const st={...structuredClone(DEFAULT),name:'Случайная #'+(100+Math.floor(Math.random()*900)),case:c.id,mb:mb.id,cpu:cpu.id,cooler:cooler.id,psu:psu.id,gpus:[gpu.id],ram:[ram.id],ssds:[ssd.id],fans,bridge:false};
+    const B=resolve(st);if(!checkCompat(B).some(i=>i.sev==='err')){loadBuild(st,st.name);return;}
+  }
+  loadBuild(PRESETS[1].state,'Народный монстр (fallback)');
+}
+/* ── док и HUD ── */
+function sliderFill(el){el.style.setProperty('--v',((el.value-el.min)/(el.max-el.min)*100)+'%');}
+function syncDock(){
+  const s=state.set;
+  $('#selLoad').value=s.load;$('#rngFan').value=s.fan;$('#fanVal').textContent=s.fan+'%';
+  $('#rngPart').value=s.particles;$('#partVal').textContent=s.particles;
+  $('#tglSlice').checked=s.slice.on;$('#rngSlice').value=Math.round(s.slice.pos*100);$('#sliceVal').textContent=Math.round(s.slice.pos*100)+'%';
+  $('#selField').value=s.slice.mode;$('#tglWire').checked=s.wire;$('#tglOrbit').checked=s.orbit;$('#selQuality').value=s.quality;
+  document.querySelectorAll('#segAxis button').forEach(b=>b.classList.toggle('on',b.dataset.ax===s.slice.axis));
+  document.querySelectorAll('#segQuant button').forEach(b=>b.classList.toggle('on',b.dataset.q===s.quant));
+  $('#selCtx').value=String(s.ctx);$('#selScheme').value=s.scheme;
+  ['#rngFan','#rngPart','#rngSlice'].forEach(id=>sliderFill($(id)));
+  updateLegend();updateSoundBtn();
+}
+function updateLegend(){
+  const m=state.set.slice.mode,bar=$('#legBar');
+  bar.classList.toggle('div',m==='p');
+  if(m==='t'){$('#legName').textContent='Температура';$('#legMin').textContent='24°C';$('#legMax').textContent='86°C+';}
+  else if(m==='p'){$('#legName').textContent='Давление';$('#legMin').textContent='−14 Па';$('#legMax').textContent='+14 Па';}
+  else{$('#legName').textContent='Скорость';$('#legMin').textContent='0';$('#legMax').textContent=fmtN(sim?.maxSpeed||1,1)+' м/с';}
+}
+function updateSoundBtn(){$('#btnSound').innerHTML=I(state.set.sound?'sound':'mute');$('#btnSound').classList.toggle('on',state.set.sound);$('#btnSound').title=state.set.sound?'Звук включён (шум вентиляторов)':'Звук выключен';}
+/* ── drawer ── */
+function openDrawer(cat,id){
+  const it=byId[cat](id);if(!it)return;
+  $('#drawerTitle').textContent=it.name;
+  const rows=Object.entries(it).filter(([k,v])=>!['id','name','desc','color'].includes(k)&&typeof v!=='object'&&typeof v!=='boolean'||typeof v==='boolean')
+    .map(([k,v])=>`<div class="spec"><i>${esc(k)}</i><b>${typeof v==='boolean'?(v?'да':'нет'):esc(v)}</b></div>`).join('');
+  const fit=quickFit(cat,it,cur.B);
+  $('#drawerBody').innerHTML=`<p class="d-desc">${esc(it.desc||specLine(cat,it))}</p>
+    <div class="mem-badges" style="margin-bottom:10px"><span class="tag hot">${fmtR(it.price)}</span><span class="tag">${it.weightG} г</span><span class="tag ${fit?'ok':'bad'}">${fit?'✓ совместимо':'⚠ конфликт с текущей сборкой'}</span></div>
+    ${rows}<button class="btn btn-primary" style="width:100%;margin-top:14px" data-dpick="${cat}:${id}">Выбрать в сборку</button>`;
+  $('#drawer').hidden=false;
+}
+/* ── события ── */
+function bind(){
+  bindModals();
+  document.addEventListener('pointerdown',()=>AudioBus.resume(),{once:true});
+  $('#buildName').addEventListener('input',e=>{state.name=e.target.value;persist();});
+  $('#btnSound').onclick=()=>{state.set.sound=!state.set.sound;AudioBus.setEnabled(state.set.sound);updateSoundBtn();persist();AudioBus.tick();};
+  $('#btnRandom').innerHTML=I('dice');$('#btnRandom').onclick=()=>randomBuild();
+  $('#btnShare').innerHTML=I('link');
+  const share=async()=>{const h='#'+b64e(JSON.stringify(state));history.replaceState(null,'',h);await copyText(location.href);toast('Ссылка на сборку скопирована',{type:'ok'});};
+  $('#btnShare').onclick=share;$('#btnShare2').onclick=share;
+  $('#btnBuilds').onclick=()=>{renderBuilds();openModal('#mBuilds');};
+  $('#btnRecords').onclick=()=>{renderRecords();openModal('#mRecords');};
+  $('#lanChip').onclick=()=>{renderRecords();openModal('#mRecords');};
+  $('#btnSaveBuild2').onclick=()=>{renderBuilds();openModal('#mBuilds');$('#saveName').value=state.name;$('#saveName').focus();};
+  $('#btnSubmit2').onclick=()=>{renderRecords();openModal('#mRecords');};
+  $('#compatBanner').onclick=()=>{document.body.dataset.view='analysis';document.querySelectorAll('#mtabs button').forEach(b=>b.classList.toggle('on',b.dataset.view==='analysis'));
+    const det=$('#compatList').closest('details');det.open=true;det.scrollIntoView({behavior:'smooth'});};
+  // библиотека
+  $('#catRail').addEventListener('click',e=>{const c=e.target.closest('[data-cat]');if(c){ui.cat=c.dataset.cat;renderLib();AudioBus.tick();}});
+  $('#libSearch').addEventListener('input',e=>{ui.search=e.target.value.toLowerCase();renderLib();});
+  $('#libSort').addEventListener('change',e=>{ui.sort=e.target.value;renderLib();});
+  $('#libFit').addEventListener('change',e=>{ui.fitOnly=e.target.checked;renderLib();});
+  $('#libList').addEventListener('click',e=>{
+    const info=e.target.closest('[data-info]');if(info){openDrawer(ui.cat,info.dataset.info);return;}
+    const card=e.target.closest('[data-pick]');if(card)pick(ui.cat,card.dataset.pick);});
+  $('#libTray').addEventListener('click',e=>{
+    const gd=e.target.closest('[data-gdel]');if(gd){state.gpus.splice(+gd.dataset.gdel,1);if(state.gpus.length!==2)state.bridge=false;recompute();return;}
+    const gm=e.target.closest('[data-gmove]');if(gm){const [i,d]=gm.dataset.gmove.split(':').map(Number);const j=i+d;
+      if(j>=0&&j<state.gpus.length){[state.gpus[i],state.gpus[j]]=[state.gpus[j],state.gpus[i]];recompute();}return;}
+    const rd=e.target.closest('[data-rdel]');if(rd){state.ram.splice(+rd.dataset.rdel,1);recompute();return;}
+    const sd=e.target.closest('[data-sdel]');if(sd){state.ssds.splice(+sd.dataset.sdel,1);recompute();return;}
+    const mc=e.target.closest('[data-mcount]');if(mc){const [id,d]=mc.dataset.mcount.split(':');const m=cur.B.case.mounts.find(x=>x.id===id);
+      const f=state.fans[id]||{fan:null,count:0};const size=f.fan?fanById(f.fan).size:m.sizes[0];
+      f.count=Math.max(0,Math.min(maxCount(m,size),(f.count||0)+ +d));state.fans[id]=f;recompute();return;}
+    if(e.target.id==='btnAutoFans'){cur.B.case.mounts.forEach(m=>{if(cur.B.layout.radMount?.m.id===m.id)return;
+      const size=m.sizes.includes(140)?140:120;const best=FANS.filter(f=>f.size===size&&m.sizes.includes(f.size)).sort((a,b)=>a.dbaMax-b.dbaMax)[0];
+      if(best)state.fans[m.id]={fan:best.id,count:maxCount(m,size)};});recompute();toast('Тихие вентиляторы расставлены',{type:'ok'});return;}
+  });
+  $('#libTray').addEventListener('change',e=>{
+    const mf=e.target.closest('[data-mfan]');if(mf){const id=mf.dataset.mfan;const m=cur.B.case.mounts.find(x=>x.id===id);
+      state.fans[id]=mf.value?{fan:mf.value,count:Math.max(1,state.fans[id]?.count||1)}:{fan:null,count:0};recompute();return;}
+    if(e.target.id==='tglBridge'){state.bridge=e.target.checked;recompute();}
+  });
+  // drag GPU
+  let dragI=null;
+  $('#libTray').addEventListener('dragstart',e=>{const c=e.target.closest('[data-gi]');if(c){dragI=+c.dataset.gi;c.classList.add('drag');e.dataTransfer.effectAllowed='move';}});
+  $('#libTray').addEventListener('dragend',e=>{e.target.closest('[data-gi]')?.classList.remove('drag');});
+  $('#libTray').addEventListener('dragover',e=>{if(e.target.closest('[data-gi]'))e.preventDefault();});
+  $('#libTray').addEventListener('drop',e=>{const c=e.target.closest('[data-gi]');if(c&&dragI!==null){const j=+c.dataset.gi;
+    const [g]=state.gpus.splice(dragI,1);state.gpus.splice(j,0,g);dragI=null;recompute();}});
+  // док
+  $('#selLoad').addEventListener('change',e=>{state.set.load=e.target.value;recomputeSettings();AudioBus.tick();});
+  $('#rngFan').addEventListener('input',e=>{state.set.fan=+e.target.value;$('#fanVal').textContent=e.target.value+'%';sliderFill(e.target);recomputeSettings();});
+  $('#rngPart').addEventListener('input',e=>{state.set.particles=+e.target.value;$('#partVal').textContent=e.target.value;sliderFill(e.target);viewer?.setParticles(+e.target.value);persist();});
+  $('#tglSlice').addEventListener('change',e=>{state.set.slice.on=e.target.checked;viewer?.setSlice({on:e.target.checked});persist();});
+  $('#segAxis').addEventListener('click',e=>{const b=e.target.closest('[data-ax]');if(!b)return;state.set.slice.axis=b.dataset.ax;
+    document.querySelectorAll('#segAxis button').forEach(x=>x.classList.toggle('on',x===b));viewer?.setSlice({axis:b.dataset.ax});persist();AudioBus.tick();});
+  $('#rngSlice').addEventListener('input',e=>{state.set.slice.pos=+e.target.value/100;$('#sliceVal').textContent=e.target.value+'%';sliderFill(e.target);viewer?.setSlice({pos:state.set.slice.pos});persist();});
+  $('#selField').addEventListener('change',e=>{state.set.slice.mode=e.target.value;viewer?.setSlice({mode:e.target.value});updateLegend();persist();});
+  $('#tglWire').addEventListener('change',e=>{state.set.wire=e.target.checked;viewer?.setWire(e.target.checked);persist();});
+  $('#tglOrbit').addEventListener('change',e=>{state.set.orbit=e.target.checked;viewer?.setOrbit(e.target.checked);persist();});
+  $('#selQuality').addEventListener('change',e=>{state.set.quality=e.target.value;viewer?.setQuality(e.target.value);persist();});
+  document.querySelectorAll('[data-cam]').forEach(b=>b.onclick=()=>{viewer?.camera(b.dataset.cam);AudioBus.tick();});
+  $('#btnShot').onclick=()=>{if(!viewer)return toast('3D недоступен','warn');
+    const a=document.createElement('a');a.href=viewer.screenshot();a.download='riglab-'+state.name.replace(/\s+/g,'_')+'.png';a.click();toast('Снимок PNG сохранён',{type:'ok'});};
+  $('#btnResetBuild').onclick=()=>{const prev=structuredClone(state);loadBuild(structuredClone(DEFAULT),'Стартовый стенд');
+    toast('Сборка сброшена',{action:{label:'Отменить',fn:()=>loadBuild(prev,prev.name)}});};
+  // LLM controls
+  $('#segQuant').addEventListener('click',e=>{const b=e.target.closest('[data-q]');if(!b)return;state.set.quant=b.dataset.q;
+    document.querySelectorAll('#segQuant button').forEach(x=>x.classList.toggle('on',x===b));runPipeline(true);AudioBus.tick();});
+  $('#selCtx').addEventListener('change',e=>{state.set.ctx=+e.target.value;runPipeline(true);});
+  $('#selScheme').addEventListener('change',e=>{state.set.scheme=e.target.value;runPipeline(true);});
+  // рекорды
+  $('#recTabs').addEventListener('click',e=>{const b=e.target.closest('[data-rcat]');if(b){records.cat=b.dataset.rcat;renderRecords();AudioBus.tick();}});
+  $('#recBody').addEventListener('click',async e=>{
+    const l=e.target.closest('[data-rload]');if(l){const r=records.all().find(x=>x.id===l.dataset.rload);
+      if(r?.build){closeModal('#mRecords');loadBuild(r.build,r.buildName);}return;}
+    const d=e.target.closest('[data-rdel2]');if(d){const rec=await records.remove(d.dataset.rdel2);renderRecords();
+      toast('Рекорд удалён',{type:'warn',action:{label:'Отменить',fn:async()=>{await records.restore(rec);renderRecords();}}});AudioBus.err();}});
+  $('#btnSend').onclick=submitRecord;
+  $('#nick').value=records.nick();
+  $('#btnCopyCmd').onclick=async()=>{await copyText('node server.js');toast('Команда скопирована',{type:'ok'});};
+  $('#srvUrl').value=records.base();
+  $('#btnSrvTest').onclick=async()=>{records.setUrl($('#srvUrl').value);toast('Проверяю сервер…');
+    setTimeout(()=>{renderRecords();toast(records.online?'Сервер на связи ✓':'Сервер не отвечает — проверьте адрес и запуск', {type:records.online?'ok':'err'});},1800);};
+  records.onChange(()=>{renderRecords();});
+  // сборки
+  $('#presetGrid').addEventListener('click',e=>{const p=e.target.closest('[data-preset]');if(p){const pr=PRESETS.find(x=>x.id===p.dataset.preset);
+    closeModal('#mBuilds');loadBuild(structuredClone(pr.state),pr.name);}});
+  $('#btnDoSave').onclick=()=>{const name=($('#saveName').value.trim()||state.name).slice(0,42);
+    const list=savedBuilds();list.unshift({id:'b'+Date.now().toString(36),name,ts:Date.now(),price:cur.B.price,state:structuredClone({...state,name})});
+    setSaved(list.slice(0,30));renderBuilds();toast('Сборка сохранена: '+name,{type:'ok'});AudioBus.ok();};
+  $('#savedList').addEventListener('click',e=>{
+    const l=e.target.closest('[data-bload]');if(l){const b=savedBuilds().find(x=>x.id===l.dataset.bload);if(b){closeModal('#mBuilds');loadBuild(b.state,b.name);}return;}
+    const x=e.target.closest('[data-bexp]');if(x){const b=savedBuilds().find(y=>y.id===x.dataset.bexp);if(b)download(b.name+'.json',JSON.stringify(b.state,null,2));return;}
+    const d=e.target.closest('[data-bdel]');if(d){const list=savedBuilds();const b=list.find(y=>y.id===d.dataset.bdel);
+      setSaved(list.filter(y=>y.id!==d.dataset.bdel));renderBuilds();
+      toast('Сборка удалена',{type:'warn',action:{label:'Отменить',fn:()=>{const l2=savedBuilds();l2.unshift(b);setSaved(l2);renderBuilds();}}});}});
+  $('#btnExport').onclick=()=>download(state.name+'.json',JSON.stringify(state,null,2));
+  $('#btnImport').onclick=()=>$('#fileImport').click();
+  $('#fileImport').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;
+    const r=new FileReader();r.onload=()=>{try{const st=JSON.parse(r.result);if(st.v!==1)throw 0;closeModal('#mBuilds');loadBuild(st,st.name);}catch(_){toast('Неверный файл сборки','err');}};r.readAsText(f);e.target.value='';});
+  // drawer pick
+  $('#drawerBody').addEventListener('click',e=>{const p=e.target.closest('[data-dpick]');if(p){const [cat,id]=p.dataset.dpick.split(':');$('#drawer').hidden=true;pick(cat,id);}});
+  // мобильные вкладки
+  $('#mtabs').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(!b)return;
+    document.body.dataset.view=b.dataset.view;document.querySelectorAll('#mtabs button').forEach(x=>x.classList.toggle('on',x===b));AudioBus.tick();});
+}
+/* ── seeds + init ── */
+async function makeSeeds(){
+  const names=['Aurora','Kernel Panic','Тихоня','Датацентр Петрович','PocketRocket','GreenWatt'];
+  const out=[];
+  for(let i=0;i<PRESETS.length;i++){const p=PRESETS[i];
+    const r=await pipeline(p.state,{withThermal:true});
+    out.push({id:'seed-'+p.id,name:names[i],buildName:p.name,ts:1735500000000+i,
+      scores:Object.fromEntries(Object.entries(r.scores.scores).map(([k,v])=>[k,+v.toFixed(3)])),
+      metrics:{...r.scores.metrics,bench:r.scores.bench},build:structuredClone(p.state)});
+    await new Promise(r2=>setTimeout(r2,10));}
+  records.seeds=out;records._emit();
+}
+async function init(){
+  bind();syncDock();
+  await runPipeline(false);
+  // 3D — динамически, чтобы аналитика жила даже без WebGL/CDN
+  try{
+    const {createViewer}=await import('./viewer/scene.js');
+    viewer=await createViewer($('#viewport'),{
+      onProbeData(d){$('#pT').textContent=fmtN(d.t,1);$('#pP').textContent=(d.p>=0?'+':'')+fmtN(d.p,1);
+        $('#pV').textContent=fmtN(d.v,2);$('#pL').textContent=fmtN(d.l,1);
+        $('#pPos').textContent=`x ${fmtN(d.x*100,0)} · y ${fmtN(d.y*100,0)} · z ${fmtN(d.z*100,0)} см`;},
+      onProbePlace(){AudioBus.blip(900,0.05,0.04,'sine');},
+      onFps(f){$('#fpsChip').textContent=f+' fps';},
+      onOrbitOff(){state.set.orbit=false;$('#tglOrbit').checked=false;persist();},
+    });
+    viewer.setQuality(state.set.quality);viewer.setWire(state.set.wire);viewer.setOrbit(state.set.orbit);
+    viewer.setSlice(state.set.slice);viewer.setParticles(state.set.particles);
+    viewer.rebuild(cur.B,cur.B.layout,cur.pw,state.set,cur.compat.filter(i=>i.sev==='err').flatMap(i=>i.parts));
+    if(sim)viewer.setField(sim);
+    setTimeout(()=>{$('#hudHint').style.opacity='0';},9000);
+  }catch(err){
+    console.warn('WebGL fallback:',err);
+    $('#glFallback').hidden=false;$('#dock').classList.add('disabled');
+    $('#fpsChip').hidden=true;
+  }
+  AudioBus.enabled=state.set.sound;updateSoundBtn();
+  makeSeeds();
+}
+init();

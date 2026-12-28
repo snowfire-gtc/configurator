@@ -1,0 +1,10 @@
+riglab/
+├── index.html
+├── css/style.css
+├── js/
+│   ├── data/  gpus.js · cpus.js · motherboards.js · ram.js · psus.js · ssds.js · fans.js · cases.js · coolers.js · llms.js
+│   ├── engine/ layout.js · power.js · compat.js · thermal.js · perf.js · score.js
+│   ├── viewer/scene.js
+│   ├── ui.js · audio.js · records.js · app.js
+├── server.js
+└── README.md

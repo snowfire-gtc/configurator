@@ -1,0 +1,22 @@
+// Платы от mini-ITX до SSI-EEB. pcie: [{gen,x,pos}] — pos = индекс слота корпуса (шаг 20.3 мм).
+const M=(id,name,year,socket,form,memType,memSlots,channels,maxRamGB,pcie,m2,sata,usb,lan,wifi,fans,pump,vrm,price,extra={})=>({id,name,year,socket,form,memType,memSlots,channels,maxRamGB,pcie,m2,sata,usb,lan,wifi,fanHeaders:fans,pumpHeader:pump,vrm,price,weightG:form==='ITX'?700:form==='mATX'?1000:1400,rdimmOnly:false,bifurc:false,ecc:false,frontUSB:{a3:2,c:0},desc:'',...extra});
+const U=(a2,a3,c10,c20,tb)=>({a2,a3,c10,c20,tb});
+export const MOTHERBOARDS=[
+M('b550i','ASUS ROG Strix B550-I',2020,'AM4','ITX','DDR4',2,2,64,[{gen:4,x:16,pos:0}],2,4,U(2,4,1,0,0),'2.5G',true,3,true,7,14000,{desc:'Mini-ITX AM4: один x16, два M.2, отличный VRM для 5950X.'}),
+M('b550m','MSI B550M PRO-VDH',2020,'AM4','mATX','DDR4',4,2,128,[{gen:4,x:16,pos:0},{gen:3,x:4,pos:3}],2,4,U(2,4,0,0,0),'1G',false,4,false,5,8000,{desc:'Бюджетная mATX-рабочая лошадка под Ryzen 5000.'}),
+M('x570','ASUS Prime X570-P',2019,'AM4','ATX','DDR4',4,2,128,[{gen:4,x:16,pos:0},{gen:4,x:4,pos:3}],2,6,U(2,4,1,0,0),'1G',false,5,true,6,16000),
+M('b650ei','ASUS ROG Strix B650E-I',2022,'AM5','ITX','DDR5',2,2,96,[{gen:5,x:16,pos:0}],2,4,U(1,3,1,1,0),'2.5G',true,3,true,8,24000,{desc:'ITX AM5 с PCIe 5.0 x16 — основа карманных LLM-станций.'}),
+M('b650m','MSI MAG B650M Mortar',2022,'AM5','mATX','DDR5',4,2,192,[{gen:4,x:16,pos:0},{gen:4,x:4,pos:3}],2,6,U(1,4,1,1,0),'2.5G',true,5,true,7,14000,{desc:'Народная mATX AM5: крепкий VRM, WiFi 6E.'}),
+M('x670e-hero','ASUS ROG Crosshair X670E Hero',2022,'AM5','ATX','DDR5',4,2,192,[{gen:5,x:16,pos:0},{gen:5,x:8,pos:3},{gen:4,x:4,pos:5}],4,6,U(2,6,2,1,2),'2.5G',true,6,true,9,48000,{bifurc:true,desc:'Два слота Gen5 с бифуркацией x8/x8 — NVLink-дуэты живут здесь. USB4 ×2.'}),
+M('x870e','Gigabyte X870E Aorus Master',2024,'AM5','ATX','DDR5',4,2,256,[{gen:5,x:16,pos:0},{gen:5,x:8,pos:3},{gen:4,x:4,pos:5}],4,4,U(2,5,2,1,2),'5G',true,6,true,9,52000,{bifurc:true,desc:'Флагман под Zen 5: 5G LAN, USB4, PCIe 5.0 везде.'}),
+M('z790i','ASUS ROG Strix Z790-I',2022,'LGA1700','ITX','DDR5',2,2,96,[{gen:5,x:16,pos:0}],2,4,U(1,3,1,1,1),'2.5G',true,3,true,8,30000,{desc:'ITX под 14900K: горячо, плотно, красиво. Thunderbolt 4.'}),
+M('z790-d4','MSI MAG Z790 Tomahawk DDR4',2022,'LGA1700','ATX','DDR4',4,2,128,[{gen:5,x:16,pos:0},{gen:4,x:4,pos:3},{gen:3,x:1,pos:5}],4,6,U(2,4,1,1,0),'2.5G',true,6,true,8,22000,{desc:'LGA1700 с DDR4 — апгрейд без смены памяти.'}),
+M('z790m','ASRock Z790M PG Lightning',2023,'LGA1700','mATX','DDR5',4,2,192,[{gen:5,x:16,pos:0},{gen:4,x:4,pos:3}],3,4,U(2,4,1,0,0),'2.5G',false,5,true,6,16000),
+M('z890-hero','ASUS ROG Maximus Z890 Hero',2024,'LGA1851','ATX','DDR5',4,2,256,[{gen:5,x:16,pos:0},{gen:5,x:8,pos:3},{gen:4,x:4,pos:5}],5,4,U(1,6,2,1,2),'5G',true,7,true,10,55000,{bifurc:true,desc:'Arrow Lake: DDR5-9000+, Thunderbolt 4 ×2, x8/x8 Gen5.'}),
+M('x99f8','Huananzhi X99-F8',2018,'LGA2011-3','ATX','DDR4',8,4,256,[{gen:3,x:16,pos:0},{gen:3,x:16,pos:2},{gen:3,x:8,pos:4}],2,6,U(4,4,0,0,0),'1G',false,4,false,5,9000,{ecc:true,desc:'Китайская классика: Xeon E5 v4 + дешёвая ECC RDIMM, 4 канала.'}),
+M('trx50','ASUS Pro WS TRX50-SAGE',2023,'sTR5','EEB','DDR5',4,4,1024,[{gen:5,x:16,pos:0},{gen:5,x:16,pos:2},{gen:5,x:8,pos:4}],4,4,U(1,5,1,1,1),'10G',true,6,true,10,90000,{rdimmOnly:true,ecc:true,bifurc:true,weightG:2200,desc:'Threadripper-платформа: RDIMM, 10G LAN, три слота под GPU.'}),
+M('w790','ASUS Pro WS W790E-SAGE SE',2023,'LGA4677','EEB','DDR5',8,8,2048,[{gen:5,x:16,pos:0},{gen:5,x:16,pos:2},{gen:5,x:16,pos:4},{gen:5,x:16,pos:6}],4,8,U(1,5,2,1,2),'10G',true,7,true,10,110000,{rdimmOnly:true,ecc:true,weightG:2600,desc:'Xeon WS: 8 каналов RDIMM и 7 слотов Gen5 x16 — ферма ускорителей.'}),
+M('h13ssl','Supermicro H13SSL-N',2022,'SP5','EEB','DDR5',12,12,3072,[{gen:5,x:16,pos:0},{gen:5,x:16,pos:2},{gen:5,x:16,pos:4},{gen:5,x:8,pos:6}],2,8,U(2,2,0,0,0),'1G',false,6,true,6,95000,{rdimmOnly:true,ecc:true,weightG:2400,frontUSB:{a3:0,c:0},desc:'Односокетный EPYC Genoa: 12 каналов DDR5 — 537 ГБ/с для CPU-инференса.'}),
+];
+export const mbById=id=>MOTHERBOARDS.find(m=>m.id===id);
+export const FORM_DIMS={ITX:[170,170],mATX:[244,244],ATX:[305,244],EATX:[305,277],EEB:[305,330]};
