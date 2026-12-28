@@ -38,10 +38,9 @@ export async function createViewer(wrap,hooks){
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.shadowMap.autoUpdate=false;
   wrap.prepend(renderer.domElement);
   const scene=new THREE.Scene();scene.background=new THREE.Color(0x07090f);scene.fog=new THREE.FogExp2(0x07090f,0.16);
-  const camera=new THREE.PerspectiveCamera(42,1,0.02,40);
+  const cam=new THREE.PerspectiveCamera(42,1,0.02,40);
   const pm=new THREE.PMREMGenerator(renderer);const env=new RoomEnvironment();
   scene.environment=pm.fromScene(env,0.04).texture;env.dispose?.();pm.dispose();
-  // свет
   const key=new THREE.DirectionalLight(0xcfe8ff,2.4);key.position.set(1.7,2.3,1.3);key.castShadow=true;
   key.shadow.mapSize.set(1024,1024);key.shadow.bias=-0.0006;key.shadow.camera.left=key.shadow.camera.bottom=-1.2;key.shadow.camera.right=key.shadow.camera.top=1.2;key.shadow.camera.far=6;
   scene.add(key);
@@ -49,7 +48,6 @@ export async function createViewer(wrap,hooks){
   const fill=new THREE.PointLight(0x3d7bff,14,8);fill.position.set(-1.5,0.9,-0.7);scene.add(fill);
   const rim=new THREE.PointLight(0x8b5cf6,18,9);rim.position.set(-0.5,1.6,-1.7);scene.add(rim);
   const warm=new THREE.PointLight(0xffb020,7,6);warm.position.set(1.1,0.35,1.4);scene.add(warm);
-  // пол и пыль
   const ground=new THREE.Mesh(new THREE.CircleGeometry(3.2,64),new THREE.MeshStandardMaterial({color:0x0b0f16,roughness:0.4,metalness:0.55}));
   ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
   const grid=new THREE.GridHelper(6,60,0x1c2a3f,0x121a28);grid.material.transparent=true;grid.material.opacity=0.35;grid.position.y=0.001;scene.add(grid);
@@ -58,16 +56,15 @@ export async function createViewer(wrap,hooks){
   const dustGeo=new THREE.BufferGeometry();dustGeo.setAttribute('position',new THREE.BufferAttribute(dustPos,3));
   const dust=new THREE.Points(dustGeo,new THREE.PointsMaterial({size:0.006,map:softTex(),color:0x38a0c8,transparent:true,opacity:0.35,depthWrite:false,blending:THREE.AdditiveBlending}));
   scene.add(dust);
-  const controls=new OrbitControls(camera,renderer.domElement);
+  const controls=new OrbitControls(cam,renderer.domElement);
   controls.enableDamping=true;controls.dampingFactor=0.08;controls.autoRotate=true;controls.autoRotateSpeed=0.55;
   controls.minDistance=0.25;controls.maxDistance=3.4;controls.maxPolarAngle=Math.PI*0.52;
   controls.addEventListener('start',()=>{if(controls.autoRotate){controls.autoRotate=false;hooks.onOrbitOff?.();}});
   const composer=new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene,camera));
+  composer.addPass(new RenderPass(scene,cam));
   const bloom=new UnrealBloomPass(new THREE.Vector2(512,512),0.45,0.5,0.82);composer.addPass(bloom);
   composer.addPass(new OutputPass());
-  // состояние
-  let buildGroup=null,sim=null,L=null,B=null,pw=null,set=null,flagged=new Set(),spinners=[],pulses=[],probeBox=null,probeMarker=null,sliceMesh=null,sliceTex=null,particles=null,pCount=1800,sliceCfg={on:true,axis:'x',pos:0.45,mode:'t'},wire=false,quality='high';
+  let buildGroup=null,sim=null,L=null,B=null,pw=null,set=null,flagged=new Set(),spinners=[],pulses=[],probeBox=null,probeMarker=null,sliceMesh=null,sliceTex=null,particles=null,pCount=1800,sliceCfg={on:true,axis:'x',pos:0.45,mode:'t'},wire=false;
   const probePos=new THREE.Vector3(0,0.2,0);let probeActive=false;
   const M=(opts)=>new THREE.MeshStandardMaterial({envMapIntensity:0.5,...opts});
   function boxMesh(b,mat,shadow=true){const g=new THREE.BoxGeometry(b.x1-b.x0,b.y1-b.y0,b.z1-b.z0);
@@ -98,7 +95,6 @@ export async function createViewer(wrap,hooks){
     buildGroup=new THREE.Group();scene.add(buildGroup);
     const I=L.I,c=B.case,col=new THREE.Color(c.color);
     const frameMat=M({color:col,roughness:0.45,metalness:0.6});
-    // рёбра каркаса
     const t=0.008,X0=I.x0-0.006,X1=L.x1+0.006,Y0=0,Y1=L.yTop+0.008,Z0=I.z0-0.006,Z1=L.z1+0.006;
     const beam=(a,b)=>{const dx=Math.abs(a[0]-b[0])||t,dy=Math.abs(a[1]-b[1])||t,dz=Math.abs(a[2]-b[2])||t;
       buildGroup.add(boxMesh({x0:Math.min(a[0],b[0]),y0:Math.min(a[1],b[1]),z0:Math.min(a[2],b[2]),x1:Math.min(a[0],b[0])+dx,y1:Math.min(a[1],b[1])+dy,z1:Math.min(a[2],b[2])+dz},frameMat));};
@@ -121,7 +117,6 @@ export async function createViewer(wrap,hooks){
       const tray=new THREE.Mesh(new THREE.BoxGeometry(I.W+0.02,0.008,I.D+0.02),M({color:0x2a3340,roughness:0.5,metalness:0.5}));
       tray.position.set(0,Y0+0.002,0);tray.receiveShadow=true;buildGroup.add(tray);
     }
-    // материнская плата
     const mb=L.mb,pcbMat=M({color:0x0f1d16,roughness:0.6});
     buildGroup.add(boxMesh({x0:L.trayX-0.004,y0:mb.y0,z0:mb.z0,x1:L.trayX,y1:mb.y0+mb.h,z1:mb.z0+mb.w},pcbMat));
     const socket=boxMesh({x0:L.cpu.x-0.002,y0:L.cpu.y-0.026,z0:L.cpu.z-0.026,x1:L.cpu.x+0.004,y1:L.cpu.y+0.026,z1:L.cpu.z+0.026},M({color:0xb8c2cc,roughness:0.3,metalness:0.8}));buildGroup.add(socket);
@@ -131,8 +126,7 @@ export async function createViewer(wrap,hooks){
     const ioLed=new THREE.Mesh(new THREE.BoxGeometry(0.014,0.003,mb.w*0.7),new THREE.MeshStandardMaterial({color:0x0a0f14,emissive:0x8b5cf6,emissiveIntensity:1.8}));
     ioLed.position.set(L.trayX-0.012,mb.y0+mb.h-0.012,mb.z0+mb.w*0.45);buildGroup.add(ioLed);pulses.push({mat:ioLed.material,base:1.8,spd:0.7});
     (B.mb?.pcie||[]).forEach(s=>{const y=mb.y0+mb.h*0.30-s.pos*0.0203;
-      buildGroup.add(boxMesh({x0:L.trayX-0.008,y0:y-0.004,z0:mb.z0+0.02,x1:L.trayX-0.004,y1:y+0.004,z1:mb.z0+0.02+(s.x>=16?0.089:0.04)},M({color:0x1a2230,roughness:0.5}));});
-    // кулер
+      buildGroup.add(boxMesh({x0:L.trayX-0.008,y0:y-0.004,z0:mb.z0+0.02,x1:L.trayX-0.004,y1:y+0.004,z1:mb.z0+0.02+(s.x>=16?0.089:0.04)},M({color:0x1a2230,roughness:0.5})));});
     if(B.cooler?.type==='air'){
       const b=L.coolerBoxes[0];
       const fins=boxMesh(b,M({color:0x9aa7b5,roughness:0.35,metalness:0.85,map:finTex()}));buildGroup.add(fins);
@@ -154,7 +148,7 @@ export async function createViewer(wrap,hooks){
         for(let i=0;i<rm.count;i++){const off=(i-(rm.count-1)/2)*(rm.size/1000);
           const p=new THREE.Vector3(rm.cx,rm.cy,rm.cz);
           if(rm.stack==='y')p.y+=off;else p.z+=off;
-          p.addScaledVector(outV,-(rm.rad.thick-0.0255)); // вентиляторы у внутренней грани радиатора
+          p.addScaledVector(outV,-(rm.rad.thick-0.0255));
           const f=makeFan(rm.size,fd,p);f.spin.rpm=()=>1600*set.fan/100;buildGroup.add(f.grp);}
         const edge=new THREE.Vector3((rb.x0+rb.x1)/2,(rb.y0+rb.y1)/2,(rb.z0+rb.z1)/2);
         buildGroup.add(tube([[L.cpu.x-0.03,L.cpu.y+0.02,L.cpu.z+0.015],[L.cpu.x-0.09,L.cpu.y+0.09,L.cpu.z+0.03],[edge.x,edge.y-0.02,edge.z-0.03]],0.0055,0x16202c));
@@ -164,7 +158,6 @@ export async function createViewer(wrap,hooks){
           buildGroup.add(tube([[edge.x,edge.y-0.04,edge.z],[gb.x0-0.02,(gb.y0+gb.y1)/2,gb.z0+0.1],[gb.x0+0.02,gb.y0,gb.z0+0.1]],0.005,0x16202c));}
       }
     }
-    // GPU
     L.gpus.forEach((gg,i)=>{
       const g=gg.g,b=gg.b,brand=0x76b900;
       const shroud=boxMesh(b,M({color:g.passive?0x2b3542:0x141a22,roughness:0.45,metalness:0.55}));buildGroup.add(shroud);
@@ -182,7 +175,6 @@ export async function createViewer(wrap,hooks){
       if(L.psu)buildGroup.add(tube([[b.x0+0.03,b.y1+0.008,b.z1-0.04],[(b.x0+L.trayX)/2-0.05,b.y1+0.05,b.z1],[L.psu.x0+0.05,L.psu.y1+0.02,(L.psu.z0+L.psu.z1)/2]],0.005,0x11161f));
       markFlag('gpu'+i,[shroud,back]);
     });
-    // RAM
     const ramMeshes=[];
     L.ramSticks.forEach((s,si)=>{
       const stick=boxMesh({x0:s.x-s.h,y0:s.y,z0:s.z,x1:s.x,y1:s.y+0.133,z1:s.z+0.005},M({color:s.kit.rgb?0x222c3a:0x182418,roughness:0.5}));buildGroup.add(stick);ramMeshes.push(stick);
@@ -190,7 +182,6 @@ export async function createViewer(wrap,hooks){
         strip.position.set(s.x-s.h/2,s.y+0.133,s.z+0.0025);buildGroup.add(strip);pulses.push({mat:strip.material,base:2,spd:0.9+si*0.13});}
     });
     markFlag('ram',ramMeshes);
-    // БП
     if(L.psu){const pb=L.psu;
       const psu=boxMesh(pb,M({color:0x171d26,roughness:0.5,metalness:0.5}));buildGroup.add(psu);
       const lab=labelTex('psu-'+B.psu.id,B.psu.watts+'W · '+B.psu.rating,'#FFB020','#10151d');
@@ -198,13 +189,11 @@ export async function createViewer(wrap,hooks){
       lp.rotation.y=-Math.PI/2;lp.position.set(pb.x0-0.001,(pb.y0+pb.y1)/2,(pb.z0+pb.z1)/2);buildGroup.add(lp);
       markFlag('psu',[psu]);
       buildGroup.add(tube([[pb.x0+0.06,pb.y1,(pb.z0+pb.z1)/2],[L.trayX-0.06,mb.y0+0.04,mb.z0+mb.w-0.02],[L.trayX-0.01,mb.y0+0.06,mb.z0+mb.w-0.015]],0.006,0x11161f));}
-    // SSD
     B.ssds.forEach((s,i)=>{
       if(s.iface==='m2'){const y=mb.y0+mb.h*0.30-0.045-i*0.03,z=mb.z0+0.05;
         buildGroup.add(boxMesh({x0:L.trayX-0.009,y0:y,z0:z,x1:L.trayX-0.004,y1:y+0.022,z1:z+0.08},M({color:0x1d2733,roughness:0.4,metalness:0.5})));}
       else{buildGroup.add(boxMesh({x0:I.x0+0.03,y0:I.y0+0.01,z0:L.z1-0.12-i*0.03,x1:I.x0+0.1,y1:I.y0+0.025,z1:L.z1-0.02-i*0.03},M({color:0x232c38,roughness:0.45})));}
     });
-    // корпусные вентиляторы
     L.mounts.forEach(mm=>{
       if(mm.rad||!mm.fan||!mm.count)return;
       for(let i=0;i<mm.count;i++){const off=(i-(mm.count-1)/2)*(mm.size/1000);
@@ -213,7 +202,6 @@ export async function createViewer(wrap,hooks){
         const f=makeFan(mm.size,mm.fd,p,mm.fan.id.startsWith('nf')||mm.fan.id.startsWith('sw'));
         f.spin.rpm=()=>mm.fan.maxRPM*set.fan/100;buildGroup.add(f.grp);}
     });
-    // зонд
     if(!probeBox){probeBox=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,transparent:true,opacity:0}));scene.add(probeBox);
       probeMarker=new THREE.Group();
       const dot=new THREE.Mesh(new THREE.SphereGeometry(0.008,16,16),new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:2.5}));
@@ -223,15 +211,12 @@ export async function createViewer(wrap,hooks){
     probeBox.position.set(I.x0+I.W/2,I.y0+I.H/2,I.z0+I.D/2);
     if(!probeActive){probePos.set(L.gpus[0]?(L.gpus[0].b.x0+L.gpus[0].b.x1)/2:I.x0+I.W*0.4,I.y0+I.H*0.45,L.gpus[0]?L.gpus[0].b.z1-0.03:I.z0+I.D*0.6);probeActive=true;}
     clampProbe();
-    // срез
     if(!sliceMesh){sliceMesh=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({transparent:true,opacity:0.85,side:THREE.DoubleSide,depthWrite:false}));sliceMesh.renderOrder=15;scene.add(sliceMesh);}
     updateSliceGeom();
-    // частицы
     buildParticles(pCount);
-    // камера под габарит
     const maxD=Math.max(c.dimsMM[0],c.dimsMM[2])/1000;
     controls.target.set(0,I.y0+I.H*0.45,0);
-    if(!rebuild._cam){camera.position.set(maxD*1.5,I.y0+I.H*0.9,maxD*1.9);rebuild._cam=true;}
+    if(!rebuild._cam){cam.position.set(maxD*1.5,I.y0+I.H*0.9,maxD*1.9);rebuild._cam=true;}
     renderer.shadowMap.needsUpdate=true;
     applyWire();
   }
@@ -275,7 +260,6 @@ export async function createViewer(wrap,hooks){
     else{x=I.x0+Math.random()*I.W;y=I.y0+Math.random()*I.H;z=I.z0+Math.random()*I.D;}
     pos[i*3]=x;pos[i*3+1]=y;pos[i*3+2]=z;}
   function applyWire(){buildGroup?.traverse(o=>{if(o.isMesh&&o.material&&!o.material.transparent&&o!==probeBox){o.material.wireframe=wire;}});}
-  // ввод: клик-зонд
   const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();let downXY=null;
   renderer.domElement.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY];});
   renderer.domElement.addEventListener('pointerup',e=>{
@@ -283,14 +267,12 @@ export async function createViewer(wrap,hooks){
     downXY=null;if(!probeBox)return;
     const r=renderer.domElement.getBoundingClientRect();
     ndc.set((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height)*2+1);
-    ray.setFromCamera(ndc,camera);
+    ray.setFromCamera(ndc,cam);
     const hit=ray.intersectObject(probeBox,false)[0];
     if(hit){probePos.copy(hit.point);clampProbe();hooks.onProbePlace?.();}});
-  // размер
   function resize(){const w=wrap.clientWidth,h=wrap.clientHeight;if(!w||!h)return;
-    renderer.setSize(w,h,false);composer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();}
+    renderer.setSize(w,h,false);composer.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();}
   const ro=new ResizeObserver(resize);ro.observe(wrap);resize();
-  // цикл
   const clock=new THREE.Clock();let raf=0,fpsE=60,hudAcc=0,fpsAcc=0,disposed=false;
   function loop(){if(disposed)return;raf=requestAnimationFrame(loop);
     const dt=Math.min(0.05,clock.getDelta()),t=clock.elapsedTime;
@@ -313,7 +295,7 @@ export async function createViewer(wrap,hooks){
     const dp=dust.geometry.attributes.position.array;
     for(let i=0;i<dustN;i++){dp[i*3+1]+=dt*0.012;if(dp[i*3+1]>1.9)dp[i*3+1]=0;}
     dust.geometry.attributes.position.needsUpdate=true;
-    if(probeMarker){probeMarker.position.copy(probePos);probeMarker.userData.ring.lookAt(camera.position);
+    if(probeMarker){probeMarker.position.copy(probePos);probeMarker.userData.ring.lookAt(cam.position);
       const sc=1+0.12*Math.sin(t*3);probeMarker.scale.setScalar(sc);}
     hudAcc+=dt;if(hudAcc>0.12&&sim){hudAcc=0;const s=sim.sampleAll(probePos.x,probePos.y,probePos.z);
       hooks.onProbeData?.({t:s.t,p:s.p,v:s.speed,l:s.speed*10,x:probePos.x,y:probePos.y,z:probePos.z,stats:sim.stats});}
@@ -331,11 +313,11 @@ export async function createViewer(wrap,hooks){
     setPower(p){pw=p;},
     setWire(w){wire=w;applyWire();},
     setOrbit(on){controls.autoRotate=on;},
-    setQuality(q){quality=q;renderer.setPixelRatio(q==='high'?Math.min(devicePixelRatio,1.75):1);
+    setQuality(q){renderer.setPixelRatio(q==='high'?Math.min(devicePixelRatio,1.75):1);
       bloom.enabled=q==='high';renderer.shadowMap.enabled=q==='high';renderer.shadowMap.needsUpdate=true;resize();},
     camera(name){const I=L?.I||{H:0.4};const tg=controls.target;
       const P={iso:[0.85,I.H*0.9+0.25,1.05],front:[0.05,I.H*0.6+0.15,1.5],side:[-1.5,I.H*0.55+0.1,0.05],top:[0.02,1.7,0.02]}[name]||[0.85,0.6,1.05];
-      camera.position.set(...P);controls.target.copy(tg);controls.update();},
+      cam.position.set(...P);controls.target.copy(tg);controls.update();},
     screenshot(){composer.render();return renderer.domElement.toDataURL('image/png');},
     dispose(){disposed=true;cancelAnimationFrame(raf);ro.disconnect();controls.dispose();
       if(buildGroup)disposeGroup(buildGroup);renderer.dispose();},

@@ -1,10 +1,14 @@
-// Упрощённая стационарная CFD: сетка ~2 см, струи вентиляторов, плавучесть, проекция давления, адвекция-диффузия тепла.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 snowfire-gtc — RIG//LAB
+// Упрощённая стационарная CFD: сетка ~2 см, струи вентиляторов, плавучесть, проекция давления (Jacobi),
+// апвинд-адвекция + диффузия с монотонным лимитером. Все входы/выходы защищены от NaN.
 const TAMB=24;
-export function cmap(t){t=Math.max(0,Math.min(1,t));
+const fin=(v,f)=>Number.isFinite(v)?v:f;
+export function cmap(t){t=Math.max(0,Math.min(1,fin(t,0)));
   const S=[[11,30,58],[21,101,192],[56,225,255],[155,232,48],[255,176,32],[255,90,60],[255,243,224]];
   const f=t*(S.length-1),i=Math.min(S.length-2,Math.floor(f)),u=f-i;
   return [S[i][0]+(S[i+1][0]-S[i][0])*u,S[i][1]+(S[i+1][1]-S[i][1])*u,S[i][2]+(S[i+1][2]-S[i][2])*u];}
-export function cmapDiv(t){t=Math.max(-1,Math.min(1,t));
+export function cmapDiv(t){t=Math.max(-1,Math.min(1,fin(t,0)));
   if(t<0){const u=-t;return [12+49*u,17+106*u,28+227*u];}
   const u=t;return [12+243*u,17+73*u,28+32*u];}
 export class ThermalSim{
@@ -37,7 +41,6 @@ export class ThermalSim{
     if(B.cooler?.type==='aio')markBox({x0:L.cpu.x-0.05,y0:L.cpu.y-0.035,z0:L.cpu.z-0.035,x1:L.cpu.x,y1:L.cpu.y+0.035,z1:L.cpu.z+0.035},TAMB+12);
     if(L.radBox){this.radCells=[];markBox(L.radBox,TAMB+8);for(let i=0;i<this.N;i++)if(this._inBox(i,L.radBox))this.radCells.push(i);}
     if(L.psu)markBox(L.psu,TAMB+10);
-    // плата — тонкая стенка у лотка
     const tx=nx-1;for(let z=0;z<nz;z++)for(let y=0;y<ny;y++){const wy=I.y0+y*this.hy,wz=I.z0+z*this.hz;
       if(wy>L.mb.y0&&wz>L.mb.z0&&wz<L.mb.z0+L.mb.w){const i=this.idx(tx,y,z);this.solid[i]=1;this.srcT[i]=TAMB+9;}}
     this._sources();
@@ -49,17 +52,16 @@ export class ThermalSim{
     const B=this.B,pw=this.pw,st=this.stats;
     const rpm=Math.max(0.15,pw.rpm);
     const airRth=cooler=>{const base=cooler.type==='air'?30/cooler.capW:26/cooler.capW;return base*Math.min(2.2,0.4+0.6*Math.pow(rpm,-0.65));};
-    this.cpuRth=B.cooler?airRth(B.cooler):1.2;
-    this.gpuRth=B.gpus.map(g=>{let r=0.10*Math.sqrt(350/g.tdp);if(g.slots<=2&&g.noiseMax>50)r*=1.2;if(g.passive)r*=1.6/Math.max(0.5,B.case.airflow*rpm*1.6);if(B.cooler?.gpuCooled)r=0.045;return r;});
-    st.cpuDie=TAMB+8+pw.cpuW*this.cpuRth;
-    st.gpuDies=B.gpus.map((g,i)=>TAMB+8+pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,pw.gpuRpm)));
+    this.cpuRth=B.cooler?fin(airRth(B.cooler),0.5):1.2;
+    this.gpuRth=B.gpus.map(g=>{let r=0.10*Math.sqrt(350/g.tdp);if(g.slots<=2&&g.noiseMax>50)r*=1.2;if(g.passive)r*=1.6/Math.max(0.5,B.case.airflow*rpm*1.6);if(B.cooler?.gpuCooled)r=0.045;return fin(r,0.1);});
+    st.cpuDie=fin(TAMB+8+pw.cpuW*this.cpuRth,TAMB);
+    st.gpuDies=B.gpus.map((g,i)=>fin(TAMB+8+pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,pw.gpuRpm)),TAMB));
     this.gpuSurf=st.gpuDies.map(t=>Math.max(TAMB+4,t-14));
-    this.coolSurf=Math.max(TAMB+3,st.cpuDie-18);
     const radW=(B.cooler?.type==='aio'?pw.cpuW+(B.cooler.gpuCooled?pw.gpuW:0):0);
     const flow=Math.max(0.008,pw.intakeM3h/3600);
-    this.radDT=Math.min(20,radW/(flow*1.2*1005));
+    this.radDT=fin(Math.min(20,radW/(flow*1.2*1005)),0);
   }
-  _jets(iter){
+  _jets(){
     const {nx,ny,nz,I}=this,L=this.L,pw=this.pw;
     this.jetCells=[];
     for(const mm of L.mounts){
@@ -95,14 +97,12 @@ export class ThermalSim{
   async solve(){
     const {nx,ny,nz,N}=this,nxy=nx*ny;
     const tick=()=>new Promise(r=>setTimeout(r,0));
-    // скорость: струи + плавучесть + проекция
     for(let it=0;it<22;it++){
       if(this.cancelled)return;
-      this._jets(it);
+      this._jets();
       for(let i=0;i<N;i++){if(this.solid[i]){this.vx[i]=this.vy[i]=this.vz[i]=0;continue;}
         this.vy[i]+=0.012*(this.T[i]-TAMB)*0.05;
         this.vx[i]*=0.985;this.vy[i]*=0.985;this.vz[i]*=0.985;}
-      // Jacobi давление
       for(let j=0;j<14;j++){
         for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
           const i=x+nx*(y+ny*z);if(this.solid[i]){this.p[i]=0;continue;}
@@ -131,47 +131,43 @@ export class ThermalSim{
     }
     this.maxSpeed=0.2;
     for(let i=0;i<N;i++){const s=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);if(s>this.maxSpeed)this.maxSpeed=s;}
-    // тепло
     const D=0.10;
     for(let it=0;it<64;it++){
       if(this.cancelled)return;
-      if(it===30){this._sources();}
+      if(it===30)this._sources();
       const T=this.T,Tn=new Float32Array(T);
       for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
         const i=x+nx*(y+ny*z);
         if(this.solid[i]){Tn[i]=this.srcT[i];continue;}
-        let t=T[i],acc=0;
-        const nb=(j,has,v,h)=>{const tj=has?(this.solid[j]?this.srcT[j]:T[j]):(this.L.bench?TAMB:T[i]);
-          acc+=D*(tj-t);
-          const tr=Math.min(0.24,Math.abs(v)*0.045/h);
-          if(has&&v>0)acc+=tr*(T[j]-t)*0; };
-        // апвинд-адвекция
-        const adv=(jm,jp,v,h)=>{if(v>0.005&&jm>=0){const tj=this.solid[jm]?this.srcT[jm]:T[jm];acc+=Math.min(0.24,v*0.045/h)*(tj-t);}
-          else if(v<-0.005&&jp>=0){const tj=this.solid[jp]?this.srcT[jp]:T[jp];acc+=Math.min(0.24,-v*0.045/h)*(tj-t);}};
+        const t=T[i];let num=0,den=0;
+        const add=(w,tj)=>{num+=w*tj;den+=w;};
+        const nb=(j,has)=>{add(D,has?(this.solid[j]?this.srcT[j]:T[j]):(this.L.bench?TAMB:t));};
+        const adv=(jm,jp,v,h)=>{if(v>0.005&&jm>=0)add(Math.min(0.24,v*0.045/h),this.solid[jm]?this.srcT[jm]:T[jm]);
+          else if(v<-0.005&&jp>=0)add(Math.min(0.24,-v*0.045/h),this.solid[jp]?this.srcT[jp]:T[jp]);};
         const xm=x>0?i-1:-1,xp=x<nx-1?i+1:-1,ym=y>0?i-nx:-1,yp=y<ny-1?i+nx:-1,zm=z>0?i-nxy:-1,zp=z<nz-1?i+nxy:-1;
-        nb(xm,x>=0);nb(xp,x<nx-1);nb(ym,y>0);nb(yp,y<ny-1);nb(zm,z>0);nb(zp,z<nz-1);
+        nb(xm,x>0);nb(xp,x<nx-1);nb(ym,y>0);nb(yp,y<ny-1);nb(zm,z>0);nb(zp,z<nz-1);
         adv(xm,xp,this.vx[i],this.hx);adv(ym,yp,this.vy[i],this.hy);adv(zm,zp,this.vz[i],this.hz);
-        if(this.L.bench&&(x===0||x===nx-1||y===0||y===ny-1||z===0||z===nz-1))acc+=0.3*(TAMB-t);
-        Tn[i]=t+acc;
+        if(this.L.bench&&(x===0||x===nx-1||y===0||y===ny-1||z===0||z===nz-1))add(0.3,TAMB);
+        const k=den>0.85?0.85/den:1;
+        Tn[i]=t+k*(num-den*t);
       }
       this.T.set(Tn);
-      // фиксированные источники
       this.gpuCells.forEach((g,gi)=>{const st=this.gpuSurf[gi];for(const i of g.cells)this.T[i]=st;});
       if(this.radCells)for(const i of this.radCells)this.T[i]=TAMB+this.radDT*0.8+3;
       for(let z=0;z<nz;z++)for(let y=0;y<ny;y++){const i=this.idx(this.nx-1,y,z);if(this.solid[i])this.T[i]=TAMB+9;}
-      this._jets(0);
+      this._jets();
       if(it%8===7)await tick();
     }
-    // финальные температуры кристаллов
-    const near=(wx,wy,wz)=>{const s=this.sampleAll(wx,wy,wz);return s.t;};
+    const near=(wx,wy,wz)=>this.sampleAll(wx,wy,wz).t;
     const st=this.stats;
-    st.cpuDie=Math.min(115,near(this.L.cpu.x-0.07,this.L.cpu.y,this.L.cpu.z)+this.pw.cpuW*this.cpuRth);
-    st.gpuDies=this.B.gpus.map((g,i)=>{const b=this.L.gpus[i].b;return Math.min(110,near((b.x0+b.x1)/2,b.y0-0.02,(b.z0+b.z1)/2)+this.pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,this.pw.gpuRpm)));});
+    st.cpuDie=fin(Math.min(115,near(this.L.cpu.x-0.07,this.L.cpu.y,this.L.cpu.z)+this.pw.cpuW*this.cpuRth),TAMB+10);
+    st.gpuDies=this.B.gpus.map((g,i)=>{const b=this.L.gpus[i].b;return fin(Math.min(110,near((b.x0+b.x1)/2,b.y0-0.02,(b.z0+b.z1)/2)+this.pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,this.pw.gpuRpm))),TAMB+10);});
     let mx=TAMB;for(let i=0;i<N;i++)if(!this.solid[i]&&this.T[i]>mx)mx=this.T[i];
-    st.maxT=mx;st.exhaustT=near(this.L.I.x0+this.L.I.W*0.5,this.L.yTop-0.04,this.L.I.z0+0.06);
+    st.maxT=fin(mx,TAMB);st.exhaustT=fin(near(this.L.I.x0+this.L.I.W*0.5,this.L.yTop-0.04,this.L.I.z0+0.06),TAMB);
     this.done=true;
   }
   sampleAll(wx,wy,wz){
+    if(!Number.isFinite(wx)||!Number.isFinite(wy)||!Number.isFinite(wz))return {t:TAMB,p:0,vx:0,vy:0,vz:0,speed:0};
     const {nx,ny,nz,I}=this;
     const gx=Math.max(0,Math.min(nx-1.001,(wx-I.x0)/this.hx-0.5));
     const gy=Math.max(0,Math.min(ny-1.001,(wy-I.y0)/this.hy-0.5));
@@ -183,8 +179,8 @@ export class ThermalSim{
       const w=(dx?fx:1-fx)*(dy?fy:1-fy)*(dz?fz:1-fz);
       const i=(x0+dx)+nx*((y0+dy)+ny*(z0+dz));
       t+=this.T[i]*w;p+=this.p[i]*w;ps+=this.ps[i]*w;vx+=this.vx[i]*w;vy+=this.vy[i]*w;vz+=this.vz[i]*w;}
-    const speed=Math.hypot(vx,vy,vz);
-    return {t,p:ps+p*1.2,vx,vy,vz,speed};
+    vx=fin(vx,0);vy=fin(vy,0);vz=fin(vz,0);
+    return {t:fin(t,TAMB),p:fin(ps+p*1.2,0),vx,vy,vz,speed:Math.hypot(vx,vy,vz)};
   }
   sliceData(axis,t,mode){
     const {nx,ny,nz,I}=this;
