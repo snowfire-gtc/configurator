@@ -1,23 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // Рекорды: localStorage + опциональная LAN-синхронизация через server.js (zero-dep Node).
-import { $, esc } from './ui.js';
+// Автопоиск сервера — только на localhost/LAN-адресах; статический хостинг (github.io и т.п.) сеть не трогает.
 const LS='riglab.records',LSN='riglab.nick',LSU='riglab.srv';
+const STATIC_RX=[/\.github\.io$/i,/\.gitlab\.io$/i,/\.netlify\.app$/i,/\.vercel\.app$/i,/\.pages\.dev$/i,/\.firebaseapp\.com$/i,/\.web\.app$/i];
 export class Records{
-  constructor(hooks){this.hooks=hooks;this.local=[];this.lan=[];this.seeds=[];this.online=false;this.pending=[];this.cat='power';this.listeners=[];
+  constructor(){this.local=[];this.lan=[];this.seeds=[];this.online=false;this.pending=[];this.cat='power';this.listeners=[];this.autoFailed=false;
     try{this.local=JSON.parse(localStorage.getItem(LS)||'[]');}catch(e){this.local=[];}
+    if(!Array.isArray(this.local))this.local=[];
     this.mineIds=new Set(this.local.map(r=>r.id));
-    this.url=(localStorage.getItem(LSU)||'').trim();
+    this.url=(localStorage.getItem(LSU)||'').trim().replace(/\/+$/,'');
     this.detect();this._timer=setInterval(()=>this.detect(),30000);
   }
+  isStaticHost(){return location.protocol==='file:'||STATIC_RX.some(r=>r.test(location.hostname));}
+  isLocalHost(){const h=location.hostname;
+    return h==='localhost'||h==='127.0.0.1'||h==='[::1]'||h==='::1'||h.endsWith('.local')
+      ||/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)||/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
+      ||/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(h);}
+  mixedContent(){return location.protocol==='https:'&&/^http:\/\//i.test(this.url);}
+  base(){return this.url;}
   onChange(fn){this.listeners.push(fn);}
-  _emit(){this.listeners.forEach(f=>f());}
+  _emit(){this.listeners.forEach(f=>{try{f();}catch(e){}});}
   save(){try{localStorage.setItem(LS,JSON.stringify(this.local));}catch(e){}}
-  base(){return this.url||'';}
   async fetchT(path,opt={},ms=1600){const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),ms);
     try{const r=await fetch(this.base()+path,{...opt,signal:ctl.signal});clearTimeout(t);return r;}catch(e){clearTimeout(t);return null;}}
   async detect(){
-    if(location.protocol==='file:'){this.setOnline(false);return;}
+    if(this.mixedContent()){this.setOnline(false);return;}
+    if(!this.url&&(this.isStaticHost()||!this.isLocalHost()||this.autoFailed)){this.setOnline(false);return;}
     const r=await this.fetchT('/api/health');
-    if(r&&r.ok){try{const j=await r.json();if(j.service==='riglab-records'){this.setOnline(true);await this.pull();this.flush();return;}}catch(e){}}
+    if(r&&r.ok){try{const j=await r.json();if(j.service==='riglab-records'){this.autoFailed=false;this.setOnline(true);await this.pull();this.flush();return;}}catch(e){}}
+    if(!this.url)this.autoFailed=true;
     this.setOnline(false);
   }
   setOnline(on){if(this.online!==on){this.online=on;this._emit();}}
@@ -25,7 +37,7 @@ export class Records{
     try{const j=await r.json();this.lan=(j.records||[]).map(x=>({...x,origin:'lan'}));this._emit();}catch(e){}}
   async flush(){for(const rec of [...this.pending]){const ok=await this.push(rec);if(ok)this.pending=this.pending.filter(x=>x.id!==rec.id);}}
   async push(rec){const r=await this.fetchT('/api/records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(rec)},4000);return !!(r&&r.ok);}
-  setUrl(u){this.url=u.trim();try{localStorage.setItem(LSU,this.url);}catch(e){};this.detect();}
+  setUrl(u){this.url=(u||'').trim().replace(/\/+$/,'');try{localStorage.setItem(LSU,this.url);}catch(e){}this.autoFailed=false;this.detect();}
   all(){const map=new Map();
     for(const r of this.seeds)map.set(r.id,{...r,origin:'seed'});
     for(const r of this.lan)map.set(r.id,{...r,origin:'lan',mine:this.mineIds.has(r.id)});

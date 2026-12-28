@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // Оркестратор: состояние → резолв → совместимость → энергия → CFD → перф → UI/3D/рекорды.
 import { GPUS,gpuById } from './data/gpus.js';
 import { CPUS,cpuById } from './data/cpus.js';
@@ -8,7 +10,7 @@ import { SSDS,ssdById } from './data/ssds.js';
 import { FANS,fanById } from './data/fans.js';
 import { CASES,caseById } from './data/cases.js';
 import { COOLERS,coolerById } from './data/coolers.js';
-import { LLMS,REQUIRED_IDS,QUANTS } from './data/llms.js';
+import { QUANTS } from './data/llms.js';
 import { computeLayout } from './engine/layout.js';
 import { computePower } from './engine/power.js';
 import { checkCompat,quickFit } from './engine/compat.js';
@@ -17,7 +19,7 @@ import { computePerf } from './engine/perf.js';
 import { CATS,computeScores } from './engine/score.js';
 import { Records } from './records.js';
 import { AudioBus } from './audio.js';
-import { $,esc,fmtN,fmtR,kg,debounce,toast,openModal,closeModal,bindModals,b64e,b64d,download,copyText,I } from './ui.js';
+import { $,esc,fmtN,fmtR,debounce,toast,openModal,closeModal,bindModals,b64e,b64d,download,copyText,I } from './ui.js';
 
 const CATMETA=[
  {key:'gpus',label:'GPU',icon:'gpu',data:GPUS,multi:4},
@@ -43,12 +45,44 @@ const PRESETS=[
  {id:'pocket',name:'Карманная ракета',seedOnly:true,desc:'Terra 10.4 л + RTX 4070: рекорд компактной мощи.',state:{...DEFAULT,name:'Карманная ракета',case:'terra',mb:'b650ei',cpu:'7600',cooler:'axp90',psu:'sf750',gpus:['4070'],ram:['d5-2x16-6000'],ssds:['sn770-1'],fans:{bottom:{fan:'nfa12',count:1}},set:{...DEFAULT.set,fan:55}}},
  {id:'eco',name:'Эко-стенд',seedOnly:true,desc:'4070 на 40% вентиляторов: токены на ватт.',state:{...DEFAULT,name:'Эко-стенд',case:'nr200p',mb:'b650ei',cpu:'7800x3d',cooler:'lf3-240',psu:'sf750',gpus:['4070'],ram:['d5-2x16-6000'],ssds:['nv2-1'],fans:{top:{fan:'nfa12',count:2},rear:{fan:'nfa8',count:1}},set:{...DEFAULT.set,fan:40}}},
 ];
+// Любое входящее состояние (hash / localStorage / импорт / рекорд) проходит валидацию.
+function sanitize(st){
+  const s=structuredClone(DEFAULT);
+  if(!st||typeof st!=='object'||st.v!==1)return s;
+  if(typeof st.name==='string'&&st.name.trim())s.name=st.name.slice(0,42);
+  for(const [k,fn] of [['case',caseById],['mb',mbById],['cpu',cpuById],['cooler',coolerById],['psu',psuById]])if(fn(st[k]))s[k]=st[k];
+  s.gpus=(Array.isArray(st.gpus)?st.gpus:[]).filter(id=>gpuById(id)).slice(0,4);
+  s.ram=(Array.isArray(st.ram)?st.ram:[]).filter(id=>ramById(id)).slice(0,8);
+  s.ssds=(Array.isArray(st.ssds)?st.ssds:[]).filter(id=>ssdById(id)).slice(0,6);
+  s.fans={};
+  const c=caseById(s.case);
+  if(st.fans&&typeof st.fans==='object')for(const m of c.mounts){
+    const f=st.fans[m.id],fan=f&&fanById(f.fan);
+    if(fan&&m.sizes.includes(fan.size))s.fans[m.id]={fan:fan.id,count:Math.max(0,Math.min(maxCount(m,fan.size),f.count|0))};
+  }
+  s.bridge=!!st.bridge&&s.gpus.length===2;
+  const t=(st.set&&typeof st.set==='object')?st.set:{};
+  if(QUANTS[t.quant])s.set.quant=t.quant;
+  if([2048,8192,32768,131072].includes(+t.ctx))s.set.ctx=+t.ctx;
+  if(['auto','pipe','tensor'].includes(t.scheme))s.set.scheme=t.scheme;
+  if(['idle','llm','stress'].includes(t.load))s.set.load=t.load;
+  if(['high','low'].includes(t.quality))s.set.quality=t.quality;
+  if(Number.isFinite(+t.fan))s.set.fan=Math.max(15,Math.min(100,Math.round(+t.fan)));
+  if(Number.isFinite(+t.particles))s.set.particles=Math.max(0,Math.min(4000,Math.round(+t.particles/100)*100));
+  for(const k of ['wire','orbit','sound'])if(typeof t[k]==='boolean')s.set[k]=t[k];
+  const sl=(t.slice&&typeof t.slice==='object')?t.slice:{};
+  s.set.slice={on:typeof sl.on==='boolean'?sl.on:true,
+    axis:['x','y','z'].includes(sl.axis)?sl.axis:'x',
+    pos:Number.isFinite(+sl.pos)?Math.max(0.02,Math.min(0.98,+sl.pos)):0.45,
+    mode:['t','p','v'].includes(sl.mode)?sl.mode:'t'};
+  return s;
+}
 let state=loadState(),viewer=null,sim=null,simVer=0,cur={B:null,pw:null,perf:null,compat:[],scores:null};
 let ui={cat:'gpus',search:'',sort:'def',fitOnly:false};
-const records=new Records({});
+const records=new Records();
 function loadState(){
-  try{if(location.hash.length>4){const s=JSON.parse(b64d(location.hash.slice(1)));if(s.v===1)return s;}}catch(e){}
-  try{const s=JSON.parse(localStorage.getItem('riglab.state'));if(s?.v===1)return s;}catch(e){}
+  try{if(location.hash.length>4)return sanitize(JSON.parse(b64d(location.hash.slice(1))));}catch(e){}
+  try{const s=JSON.parse(localStorage.getItem('riglab.state'));if(s?.v===1)return sanitize(s);}catch(e){}
   return structuredClone(DEFAULT);
 }
 const persist=debounce(()=>{try{localStorage.setItem('riglab.state',JSON.stringify(state));}catch(e){}},400);
@@ -150,6 +184,7 @@ function isSel(cat,it){
   return state[{cpus:'cpu',motherboards:'mb',psus:'psu',cases:'case',coolers:'cooler'}[cat]]===it.id;
 }
 function renderLib(){
+  if(!cur.B)return;
   renderRail();
   const meta=CATMETA.find(c=>c.key===ui.cat);
   let list=[...meta.data];
@@ -298,6 +333,7 @@ function renderCompatBanner(){
 }
 /* ── выбор компонентов ── */
 function pick(cat,id){
+  if(!cur.B)return;
   AudioBus.tick();
   if(cat==='gpus'){const i=state.gpus.indexOf(id);
     if(i>=0)state.gpus.splice(i,1);
@@ -335,19 +371,22 @@ function renderRecords(){
     <td class="num">${fmtN(r.scores[records.cat],2)}</td>
     <td><div class="rec-act"><button class="btn mini" data-rload="${r.id}" title="Загрузить эту сборку в стенд">↓</button>${r.mine?`<button class="btn mini danger" data-rdel2="${r.id}" title="Удалить">✕</button>`:''}</div></td></tr>`;
   }).join('');
-  const sc=cur.scores;
-  $('#scorePreview').innerHTML=CATS.map(c=>`<span title="${c.title}">${c.icon} ${fmtN(sc.scores[c.key],2)}</span>`).join('');
-  $('#btnSend').disabled=!sc.eligible;
-  $('#sendHint').textContent=sc.eligible?(records.online?'Сервер онлайн: рекорд улетит всей сети.':'Локальный режим: рекорд сохранится в браузере; запустите LAN-сервер для общей таблицы.'):'Исправьте ошибки совместимости — рекорды принимаются только у рабочих сборок.';
+  const sc=cur.scores,staticHost=records.isStaticHost();
+  $('#scorePreview').innerHTML=sc?CATS.map(c=>`<span title="${c.title}">${c.icon} ${fmtN(sc.scores[c.key],2)}</span>`).join(''):'';
+  $('#btnSend').disabled=!sc||!sc.eligible;
+  $('#sendHint').textContent=!sc?'Идёт расчёт сборки…':sc.eligible
+    ?(records.online?'Сервер онлайн: рекорд улетит всей сети.'
+      :staticHost?'Статический хостинг: рекорд сохранится в браузере. Для общей таблицы запустите server.js в LAN и укажите его адрес ниже.'
+      :'Локальный режим: рекорд сохранится в браузере; запустите LAN-сервер для общей таблицы.')
+    :'Исправьте ошибки совместимости — рекорды принимаются только у рабочих сборок.';
   $('#lanDot').className='dot '+(records.online?'on':'off');
-  $('#lanText').textContent=records.online?'сервер онлайн — синхронизация':'локальный режим';
+  $('#lanText').textContent=records.online?'сервер онлайн — синхронизация':staticHost?'статический хостинг — укажите адрес LAN-сервера':'локальный режим';
   const lc=$('#lanChip');lc.classList.toggle('online',records.online);lc.querySelector('.dot').className='dot '+(records.online?'on':'off');
-  $('#lanChipT').textContent=records.online?'LAN: онлайн':'локально';
-  const https=location.protocol==='https:',u=records.base();
-  $('#srvWarn').textContent=https&&(!u||u.startsWith('http:'))?'⚠ Страница на https — браузер заблокирует http-запросы. Откройте сайт по LAN-адресу сервера.':'';
+  $('#lanChipT').textContent=records.online?'LAN: онлайн':staticHost?'Pages':'локально';
+  $('#srvWarn').textContent=records.mixedContent()?'⚠ Страница на https — браузер заблокирует http-запросы (mixed content). Откройте сайт по LAN-адресу сервера.':'';
 }
 async function submitRecord(){
-  if(!cur.scores.eligible)return AudioBus.err();
+  if(!cur.scores||!cur.scores.eligible)return AudioBus.err();
   const nick=($('#nick').value.trim()||'Инженер').slice(0,24);records.setNick(nick);
   const rec={id:'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:nick,buildName:state.name.slice(0,42),ts:Date.now(),
     scores:Object.fromEntries(Object.entries(cur.scores.scores).map(([k,v])=>[k,+v.toFixed(3)])),
@@ -364,10 +403,13 @@ function renderBuilds(){
   const list=savedBuilds();
   $('#savedList').innerHTML=list.length?list.map(b=>`<div class="saved"><div class="sn"><b>${esc(b.name)}</b><i>${new Date(b.ts).toLocaleDateString('ru-RU')} · ${fmtR(b.price||0)}</i></div>
     <button class="btn mini" data-bload="${b.id}">Загрузить</button><button class="btn mini" data-bexp="${b.id}">JSON</button><button class="btn mini danger" data-bdel="${b.id}">✕</button></div>`).join(''):'<div class="empty-note">Пока нет сохранённых сборок</div>';
-  PRESETS.filter(p=>!p.seedOnly).forEach(async p=>{const r=await pipeline(p.state,{withThermal:false});
-    const el=document.querySelector(`[data-pm="${p.id}"]`);if(el)el.textContent=`${fmtR(r.B.price)} · ${fmtN(r.scores.scores.power,1)} балл · ${fmtN(r.pw.noise.total,0)} дБА`;});
+  PRESETS.filter(p=>!p.seedOnly).forEach(async p=>{try{
+    const r=await pipeline(p.state,{withThermal:false});
+    const el=document.querySelector(`[data-pm="${p.id}"]`);
+    if(el)el.textContent=`${fmtR(r.B.price)} · ${fmtN(r.scores.scores.power,1)} балл · ${fmtN(r.pw.noise.total,0)} дБА`;
+  }catch(e){console.warn('preset',p.id,e);}});
 }
-function loadBuild(st,label){state=structuredClone(st);syncDock();runPipeline(false);toast('Загружено: '+(label||st.name),{type:'ok'});AudioBus.ok();}
+function loadBuild(st,label){state=sanitize(st);syncDock();runPipeline(false);toast('Загружено: '+(label||state.name),{type:'ok'});AudioBus.ok();}
 /* ── случайная сборка ── */
 function randomBuild(){
   const rnd=a=>a[Math.floor(Math.random()*a.length)];
@@ -420,7 +462,7 @@ function openDrawer(cat,id){
   $('#drawerTitle').textContent=it.name;
   const rows=Object.entries(it).filter(([k,v])=>!['id','name','desc','color'].includes(k)&&typeof v!=='object'&&typeof v!=='boolean'||typeof v==='boolean')
     .map(([k,v])=>`<div class="spec"><i>${esc(k)}</i><b>${typeof v==='boolean'?(v?'да':'нет'):esc(v)}</b></div>`).join('');
-  const fit=quickFit(cat,it,cur.B);
+  const fit=cur.B?quickFit(cat,it,cur.B):true;
   $('#drawerBody').innerHTML=`<p class="d-desc">${esc(it.desc||specLine(cat,it))}</p>
     <div class="mem-badges" style="margin-bottom:10px"><span class="tag hot">${fmtR(it.price)}</span><span class="tag">${it.weightG} г</span><span class="tag ${fit?'ok':'bad'}">${fit?'✓ совместимо':'⚠ конфликт с текущей сборкой'}</span></div>
     ${rows}<button class="btn btn-primary" style="width:100%;margin-top:14px" data-dpick="${cat}:${id}">Выбрать в сборку</button>`;
@@ -465,7 +507,7 @@ function bind(){
       if(best)state.fans[m.id]={fan:best.id,count:maxCount(m,size)};});recompute();toast('Тихие вентиляторы расставлены',{type:'ok'});return;}
   });
   $('#libTray').addEventListener('change',e=>{
-    const mf=e.target.closest('[data-mfan]');if(mf){const id=mf.dataset.mfan;const m=cur.B.case.mounts.find(x=>x.id===id);
+    const mf=e.target.closest('[data-mfan]');if(mf){const id=mf.dataset.mfan;
       state.fans[id]=mf.value?{fan:mf.value,count:Math.max(1,state.fans[id]?.count||1)}:{fan:null,count:0};recompute();return;}
     if(e.target.id==='tglBridge'){state.bridge=e.target.checked;recompute();}
   });
@@ -509,14 +551,20 @@ function bind(){
   $('#nick').value=records.nick();
   $('#btnCopyCmd').onclick=async()=>{await copyText('node server.js');toast('Команда скопирована',{type:'ok'});};
   $('#srvUrl').value=records.base();
-  $('#btnSrvTest').onclick=async()=>{records.setUrl($('#srvUrl').value);toast('Проверяю сервер…');
-    setTimeout(()=>{renderRecords();toast(records.online?'Сервер на связи ✓':'Сервер не отвечает — проверьте адрес и запуск', {type:records.online?'ok':'err'});},1800);};
+  $('#btnSrvTest').onclick=()=>{records.setUrl($('#srvUrl').value);toast('Проверяю сервер…');
+    setTimeout(()=>{renderRecords();
+      if(records.online)toast('Сервер на связи ✓',{type:'ok'});
+      else if(records.mixedContent())toast('https→http заблокирован браузером — откройте сайт по LAN-адресу сервера',{type:'err'});
+      else if(records.isStaticHost()&&!records.base())toast('Укажите полный адрес, напр. http://192.168.1.10:8080',{type:'warn'});
+      else toast('Сервер не отвечает — проверьте адрес и запуск',{type:'err'});
+    },1800);};
   records.onChange(()=>{renderRecords();});
   // сборки
   $('#presetGrid').addEventListener('click',e=>{const p=e.target.closest('[data-preset]');if(p){const pr=PRESETS.find(x=>x.id===p.dataset.preset);
     closeModal('#mBuilds');loadBuild(structuredClone(pr.state),pr.name);}});
   $('#btnDoSave').onclick=()=>{const name=($('#saveName').value.trim()||state.name).slice(0,42);
-    const list=savedBuilds();list.unshift({id:'b'+Date.now().toString(36),name,ts:Date.now(),price:cur.B.price,state:structuredClone({...state,name})});
+    const price=cur.B?cur.B.price:resolve(state).price;
+    const list=savedBuilds();list.unshift({id:'b'+Date.now().toString(36),name,ts:Date.now(),price,state:structuredClone({...state,name})});
     setSaved(list.slice(0,30));renderBuilds();toast('Сборка сохранена: '+name,{type:'ok'});AudioBus.ok();};
   $('#savedList').addEventListener('click',e=>{
     const l=e.target.closest('[data-bload]');if(l){const b=savedBuilds().find(x=>x.id===l.dataset.bload);if(b){closeModal('#mBuilds');loadBuild(b.state,b.name);}return;}
@@ -539,38 +587,46 @@ async function makeSeeds(){
   const names=['Aurora','Kernel Panic','Тихоня','Датацентр Петрович','PocketRocket','GreenWatt'];
   const out=[];
   for(let i=0;i<PRESETS.length;i++){const p=PRESETS[i];
-    const r=await pipeline(p.state,{withThermal:true});
-    out.push({id:'seed-'+p.id,name:names[i],buildName:p.name,ts:1735500000000+i,
-      scores:Object.fromEntries(Object.entries(r.scores.scores).map(([k,v])=>[k,+v.toFixed(3)])),
-      metrics:{...r.scores.metrics,bench:r.scores.bench},build:structuredClone(p.state)});
+    try{
+      const r=await pipeline(p.state,{withThermal:true});
+      out.push({id:'seed-'+p.id,name:names[i],buildName:p.name,ts:1735500000000+i,
+        scores:Object.fromEntries(Object.entries(r.scores.scores).map(([k,v])=>[k,+v.toFixed(3)])),
+        metrics:{...r.scores.metrics,bench:r.scores.bench},build:structuredClone(p.state)});
+    }catch(e){console.warn('seed skip:',p.id,e);}
     await new Promise(r2=>setTimeout(r2,10));}
   records.seeds=out;records._emit();
 }
 async function init(){
+  console.log('%cRIG//LAB  Copyright (C) 2026  snowfire-gtc\nЭто свободное ПО с АБСОЛЮТНО НИКАКИМИ ГАРАНТИЯМИ; распространяйте его по условиям GPL-3.0-or-later (файл LICENSE).','color:#38E1FF;font-weight:bold');
   bind();syncDock();
-  await runPipeline(false);
-  // 3D — динамически, чтобы аналитика жила даже без WebGL/CDN
-  try{
-    const {createViewer}=await import('./viewer/scene.js');
-    viewer=await createViewer($('#viewport'),{
-      onProbeData(d){$('#pT').textContent=fmtN(d.t,1);$('#pP').textContent=(d.p>=0?'+':'')+fmtN(d.p,1);
-        $('#pV').textContent=fmtN(d.v,2);$('#pL').textContent=fmtN(d.l,1);
-        $('#pPos').textContent=`x ${fmtN(d.x*100,0)} · y ${fmtN(d.y*100,0)} · z ${fmtN(d.z*100,0)} см`;},
-      onProbePlace(){AudioBus.blip(900,0.05,0.04,'sine');},
-      onFps(f){$('#fpsChip').textContent=f+' fps';},
-      onOrbitOff(){state.set.orbit=false;$('#tglOrbit').checked=false;persist();},
-    });
-    viewer.setQuality(state.set.quality);viewer.setWire(state.set.wire);viewer.setOrbit(state.set.orbit);
-    viewer.setSlice(state.set.slice);viewer.setParticles(state.set.particles);
-    viewer.rebuild(cur.B,cur.B.layout,cur.pw,state.set,cur.compat.filter(i=>i.sev==='err').flatMap(i=>i.parts));
-    if(sim)viewer.setField(sim);
-    setTimeout(()=>{$('#hudHint').style.opacity='0';},9000);
-  }catch(err){
-    console.warn('WebGL fallback:',err);
-    $('#glFallback').hidden=false;$('#dock').classList.add('disabled');
-    $('#fpsChip').hidden=true;
-  }
   AudioBus.enabled=state.set.sound;updateSoundBtn();
+  const legal=document.createElement('div');legal.className='fine';legal.style.marginTop='14px';
+  legal.innerHTML='RIG//LAB © 2026 snowfire-gtc · БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ · свободное ПО: <a href="LICENSE" target="_blank" rel="license" style="color:var(--cyan)">GPL-3.0-or-later</a>';
+  document.querySelector('#mBuilds .m-card').appendChild(legal);
+  try{await runPipeline(false);}catch(err){console.error(err);toast('Ошибка расчёта сборки: '+err.message,{type:'err'});}
+  if(cur.B){
+    // 3D — динамически, чтобы аналитика жила даже без WebGL/CDN
+    try{
+      const {createViewer}=await import('./viewer/scene.js');
+      viewer=await createViewer($('#viewport'),{
+        onProbeData(d){$('#pT').textContent=fmtN(d.t,1);$('#pP').textContent=(d.p>=0?'+':'')+fmtN(d.p,1);
+          $('#pV').textContent=fmtN(d.v,2);$('#pL').textContent=fmtN(d.l,1);
+          $('#pPos').textContent=`x ${fmtN(d.x*100,0)} · y ${fmtN(d.y*100,0)} · z ${fmtN(d.z*100,0)} см`;},
+        onProbePlace(){AudioBus.blip(900,0.05,0.04,'sine');},
+        onFps(f){$('#fpsChip').textContent=f+' fps';},
+        onOrbitOff(){state.set.orbit=false;$('#tglOrbit').checked=false;persist();},
+      });
+      viewer.setQuality(state.set.quality);viewer.setWire(state.set.wire);viewer.setOrbit(state.set.orbit);
+      viewer.setSlice(state.set.slice);viewer.setParticles(state.set.particles);
+      viewer.rebuild(cur.B,cur.B.layout,cur.pw,state.set,cur.compat.filter(i=>i.sev==='err').flatMap(i=>i.parts));
+      if(sim)viewer.setField(sim);
+      setTimeout(()=>{$('#hudHint').style.opacity='0';},9000);
+    }catch(err){
+      console.warn('WebGL fallback:',err);
+      $('#glFallback').hidden=false;$('#dock').classList.add('disabled');
+      $('#fpsChip').hidden=true;
+    }
+  }else{$('#dock').classList.add('disabled');}
   makeSeeds();
 }
 init();

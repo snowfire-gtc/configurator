@@ -1,4 +1,6 @@
-// WebGL-стенд: three.js, один RAF-цикл, декомпозированные тени (запекаются при пересборке), bloom, зонд, срез, частицы.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 snowfire-gtc — RIG//LAB
+// WebGL-стенд: three.js, один RAF-цикл, запекаемые тени, bloom, зонд, срез, частицы.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -6,9 +8,10 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { cmap, cmapDiv, TAMB } from '../engine/thermal.js';
+import { cmap, TAMB } from '../engine/thermal.js';
 
 const geoCache=new Map(),texCache=new Map();
+const OUT={front:[0,0,1],rear:[0,0,-1],top:[0,1,0],bottom:[0,-1,0],side:[-1,0,0]};
 function cachedGeo(key,make){if(!geoCache.has(key)){const g=make();g.userData.cached=true;geoCache.set(key,g);}return geoCache.get(key);}
 function labelTex(key,text,fg,bg){if(texCache.has(key))return texCache.get(key);
   const cv=document.createElement('canvas');cv.width=256;cv.height=64;const c=cv.getContext('2d');
@@ -137,7 +140,7 @@ export async function createViewer(wrap,hooks){
       for(let i=0;i<4;i++){const p=new THREE.Mesh(cachedGeo('pipe',()=>new THREE.CylinderGeometry(0.003,0.003,1,8)),copper);
         p.scale.y=(b.y1-b.y0);p.position.set(L.cpu.x-0.02-i*0.012,(b.y0+b.y1)/2,L.cpu.z-0.03+i*0.02);buildGroup.add(p);}
       const f=makeFan(Math.min(140,B.cooler.widthMM-10),[0,0,-1],new THREE.Vector3((b.x0+b.x1)/2,L.cpu.y,b.z1+0.014));
-      f.spin.rpm=()=>B.cooler.noiseMax?1500*set.fan/100:800;buildGroup.add(f.grp);
+      f.spin.rpm=()=>1500*set.fan/100;buildGroup.add(f.grp);
       markFlag('cooler',[fins]);
     }
     if(B.cooler?.type==='aio'){
@@ -147,11 +150,11 @@ export async function createViewer(wrap,hooks){
       ring.position.set(L.cpu.x-0.037,L.cpu.y,L.cpu.z);buildGroup.add(ring);pulses.push({mat:ring.material,base:2.2,spd:1.5});
       if(L.radBox){const rb=L.radBox;
         const rad=boxMesh(rb,M({color:0x1c242f,roughness:0.5,metalness:0.6,map:finTex()}));buildGroup.add(rad);markFlag('cooler',[rad]);
-        const rm=L.radMount,fd=rm.fd;
+        const rm=L.radMount,fd=rm.fd,outV=new THREE.Vector3(...OUT[rm.m.face]);
         for(let i=0;i<rm.count;i++){const off=(i-(rm.count-1)/2)*(rm.size/1000);
           const p=new THREE.Vector3(rm.cx,rm.cy,rm.cz);
           if(rm.stack==='y')p.y+=off;else p.z+=off;
-          p.x-=fd[0]*((rm.rad.thick)*0.5+0.014)*-1;p.addScaledVector(new THREE.Vector3(...fd),rm.rad.thick*0.5+0.014);
+          p.addScaledVector(outV,-(rm.rad.thick-0.0255)); // вентиляторы у внутренней грани радиатора
           const f=makeFan(rm.size,fd,p);f.spin.rpm=()=>1600*set.fan/100;buildGroup.add(f.grp);}
         const edge=new THREE.Vector3((rb.x0+rb.x1)/2,(rb.y0+rb.y1)/2,(rb.z0+rb.z1)/2);
         buildGroup.add(tube([[L.cpu.x-0.03,L.cpu.y+0.02,L.cpu.z+0.015],[L.cpu.x-0.09,L.cpu.y+0.09,L.cpu.z+0.03],[edge.x,edge.y-0.02,edge.z-0.03]],0.0055,0x16202c));
@@ -163,29 +166,30 @@ export async function createViewer(wrap,hooks){
     }
     // GPU
     L.gpus.forEach((gg,i)=>{
-      const g=gg.g,b=gg.b,brand=g.name.includes('RTX')||g.name.includes('GTX')||g.name.includes('Titan')?0x76b900:g.name.includes('A100')||g.name.includes('H100')?0x76b900:0xff4444;
+      const g=gg.g,b=gg.b,brand=0x76b900;
       const shroud=boxMesh(b,M({color:g.passive?0x2b3542:0x141a22,roughness:0.45,metalness:0.55}));buildGroup.add(shroud);
       const back=boxMesh({x0:b.x0,y0:b.y1,z0:b.z0,x1:b.x1,y1:b.y1+0.002,z1:b.z1},M({color:0x39424e,roughness:0.3,metalness:0.8}));buildGroup.add(back);
       const logoT=labelTex('gpu-'+g.id,g.name.replace('GeForce ','').replace('NVIDIA ',''),'#'+new THREE.Color(brand).getHexString(),'#0c1118');
       const logo=new THREE.Mesh(new THREE.PlaneGeometry(Math.min(0.14,(b.z1-b.z0)*0.6),0.02),new THREE.MeshStandardMaterial({map:logoT,emissive:0xffffff,emissiveMap:logoT,emissiveIntensity:1.4,color:0x111111}));
-      logo.rotation.y=-Math.PI/2;logo.rotation.z=0;logo.position.set(b.x0-0.001,b.y1-0.012,(b.z0+b.z1)/2);logo.rotation.x=0;buildGroup.add(logo);
+      logo.rotation.y=-Math.PI/2;logo.position.set(b.x0-0.001,b.y1-0.012,(b.z0+b.z1)/2);buildGroup.add(logo);
       pulses.push({mat:logo.material,base:1.4,spd:0.5});
       if(!g.passive){const nf=g.lenMM>280?3:2;
         for(let fi=0;fi<nf;fi++){const fz=b.z0+(fi+0.5)*(b.z1-b.z0)/nf;
           const f=makeFan(Math.min(100,(b.z1-b.z0)/nf*1000-8),[0,1,0],new THREE.Vector3((b.x0+b.x1)/2,b.y0-0.004,fz));
-          f.spin.rpm=()=>g.maxRPM||1800*pw.gpuRpm;f.spin.rpm=()=>1900*pw.gpuRpm;buildGroup.add(f.grp);}}
+          f.spin.rpm=()=>1900*pw.gpuRpm;buildGroup.add(f.grp);}}
       else{const fins=boxMesh({x0:b.x0+0.005,y0:b.y0+0.004,z0:b.z0+0.01,x1:b.x1-0.005,y1:b.y1-0.004,z1:b.z1-0.01},M({color:0x8f9aa8,map:finTex(),metalness:0.85,roughness:0.35}));buildGroup.add(fins);}
       const pwr=boxMesh({x0:b.x0+0.02,y0:b.y1,z0:b.z1-0.05,x1:b.x0+0.045,y1:b.y1+0.01,z1:b.z1-0.03},M({color:0xffb020,roughness:0.4,emissive:0xffb020,emissiveIntensity:0.3}));buildGroup.add(pwr);
       if(L.psu)buildGroup.add(tube([[b.x0+0.03,b.y1+0.008,b.z1-0.04],[(b.x0+L.trayX)/2-0.05,b.y1+0.05,b.z1],[L.psu.x0+0.05,L.psu.y1+0.02,(L.psu.z0+L.psu.z1)/2]],0.005,0x11161f));
       markFlag('gpu'+i,[shroud,back]);
     });
     // RAM
+    const ramMeshes=[];
     L.ramSticks.forEach((s,si)=>{
-      const stick=boxMesh({x0:s.x-s.h,y0:s.y,z0:s.z,x1:s.x,y1:s.y+0.133,z1:s.z+0.005},M({color:s.kit.rgb?0x222c3a:0x182418,roughness:0.5}));buildGroup.add(stick);
+      const stick=boxMesh({x0:s.x-s.h,y0:s.y,z0:s.z,x1:s.x,y1:s.y+0.133,z1:s.z+0.005},M({color:s.kit.rgb?0x222c3a:0x182418,roughness:0.5}));buildGroup.add(stick);ramMeshes.push(stick);
       if(s.kit.rgb){const strip=new THREE.Mesh(new THREE.BoxGeometry(s.h*0.9,0.004,0.004),new THREE.MeshStandardMaterial({color:0x0a0f14,emissive:0x8b5cf6,emissiveIntensity:2}));
         strip.position.set(s.x-s.h/2,s.y+0.133,s.z+0.0025);buildGroup.add(strip);pulses.push({mat:strip.material,base:2,spd:0.9+si*0.13});}
     });
-    markFlag('ram',[]);
+    markFlag('ram',ramMeshes);
     // БП
     if(L.psu){const pb=L.psu;
       const psu=boxMesh(pb,M({color:0x171d26,roughness:0.5,metalness:0.5}));buildGroup.add(psu);
@@ -329,7 +333,7 @@ export async function createViewer(wrap,hooks){
     setOrbit(on){controls.autoRotate=on;},
     setQuality(q){quality=q;renderer.setPixelRatio(q==='high'?Math.min(devicePixelRatio,1.75):1);
       bloom.enabled=q==='high';renderer.shadowMap.enabled=q==='high';renderer.shadowMap.needsUpdate=true;resize();},
-    camera(name){const I=L?.I||{H:0.4};const d=1.1,tg=controls.target;
+    camera(name){const I=L?.I||{H:0.4};const tg=controls.target;
       const P={iso:[0.85,I.H*0.9+0.25,1.05],front:[0.05,I.H*0.6+0.15,1.5],side:[-1.5,I.H*0.55+0.1,0.05],top:[0.02,1.7,0.02]}[name]||[0.85,0.6,1.05];
       camera.position.set(...P);controls.target.copy(tg);controls.update();},
     screenshot(){composer.render();return renderer.domElement.toDataURL('image/png');},

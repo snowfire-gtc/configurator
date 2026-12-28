@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // Энергетика и акустика: сумма ватт по режиму нагрузки, КПД БП, лог-сумма дБА.
 export function computePower(B,set){
   const n=B.gpus.length, load=set.load;
@@ -24,6 +26,6 @@ export function computePower(B,set){
   if(B.cooler?.type==='aio'){src.push({name:'Помпа',dba:B.cooler.pumpDba});src.push({name:'Вентиляторы СЖО',dba:36-20*Math.log10(1/Math.max(0.2,rpm))+10*Math.log10(B.cooler.radMM/120)});}
   const total=src.length?10*Math.log10(src.reduce((a,s)=>a+Math.pow(10,s.dba/10),0)):0;
   const noiseDesc=total<25?'шёпот':total<32?'тихо':total<40?'слышно':total<48?'шумно':'турбина';
-  const intakeM3h=B.fanGroups.reduce((a,g)=>a+(g.fan&&g.m.dir==='in'?g.fan.cfm*0.000472*g.count*rpm*3600*(B.case?.airflow||0.9):0),0);
+  const intakeM3h=B.fanGroups.reduce((a,g)=>a+(g.fan&&g.count>0&&g.mount?.dir==='in'?g.fan.cfm*0.000472*g.count*rpm*3600*(B.case?.airflow||0.9):0),0);
   return {dc,wall,eff,frac,cpuW,gpuW,gpuEach,fanW,pumpW,ramW,ssdW,mbW,noise:{total,src,desc:noiseDesc},gpuRpm,rpm,intakeM3h,rubPerHour:wall/1000*5.5};
 }
