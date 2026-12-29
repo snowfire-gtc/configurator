@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // Оркестратор: состояние → резолв → совместимость → энергия → CFD → перф → UI/3D/рекорды.
+// RAM: клик по уже добавленному комплекту добавляет ещё один такой же (не удаляет).
 import { GPUS,gpuById } from './data/gpus.js';
 import { CPUS,cpuById } from './data/cpus.js';
 import { MOTHERBOARDS,mbById } from './data/motherboards.js';
@@ -80,7 +81,8 @@ function sanitize(st){
   for(const [k,fn] of [['case',caseById],['mb',mbById],['cpu',cpuById],['cooler',coolerById],['psu',psuById]])if(fn(st[k]))s[k]=st[k];
   if(cpuById(s.cpu)?.socket==='Apple-M')s.cpu=DEFAULT.cpu;
   s.gpus=(Array.isArray(st.gpus)?st.gpus:[]).filter(id=>gpuById(id)).slice(0,4);
-  s.ram=(Array.isArray(st.ram)?st.ram:[]).filter(id=>ramById(id)).slice(0,8);
+  // дубликаты комплектов RAM разрешены и сохраняются
+  s.ram=(Array.isArray(st.ram)?st.ram:[]).filter(id=>ramById(id)).slice(0,16);
   s.ssds=(Array.isArray(st.ssds)?st.ssds:[]).filter(id=>ssdById(id)).slice(0,6);
   s.fans={};
   const c=caseById(s.case);
@@ -118,8 +120,11 @@ function loadState(){
 }
 const persist=debounce(()=>{try{localStorage.setItem('riglab.state',JSON.stringify(state));}catch(e){}},400);
 function maxCount(m,size){if(!size)return m.max;if(size===140&&m.max>2&&m.face==='front')return Math.min(m.max,3);return m.max;}
+const ramUsed=()=>state.ram.reduce((a,x)=>a+(ramById(x)?.sticks||0),0);
+const ramSlots=()=>cur.B?.mb?.memSlots||8;
+const ramCount=id=>state.ram.filter(x=>x===id).length;
 
-/* ── сборка Apple Silicon: SoC + unified memory в компактном шасси ── */
+/* ── сборка Apple Silicon ── */
 function appleBuild(st){
   const chip=APPLE_CHIPS.find(c=>c.id===st.apple);
   const sp=APPLE_SPEC[chip.id]||{cores:16,ghz:4.0,tdp:90,price:400000};
@@ -252,7 +257,7 @@ function tags(cat,it){
   if(cat==='gpus'){if(it.nvlink)t.push(['cy','NVLink '+it.nvlink]);if(it.sli)t.push(['','SLI']);if(it.passive)t.push(['hot','пассив']);if(it.tensor>it.fp32*1.5)t.push(['ok','Tensor']);if(/Radeon|RX /.test(it.name))t.push(['bad','ROCm']);}
   if(cat==='cpus'){t.push(['',it.brand]);if(it.channels>2)t.push(['cy',it.channels+'-канал']);if(it.ecc)t.push(['ok','ECC']);if(it.igpu)t.push(['','iGPU']);}
   if(cat==='motherboards'){t.push(['',it.form]);if(it.bifurc)t.push(['cy','x8/x8']);if(it.rdimmOnly)t.push(['hot','RDIMM']);}
-  if(cat==='ram'){if(it.rgb)t.push(['cy','RGB']);if(it.rdimm)t.push(['hot','RDIMM']);if(it.ecc)t.push(['ok','ECC']);}
+  if(cat==='ram'){if(it.rgb)t.push(['cy','RGB']);if(it.rdimm)t.push(['hot','RDIMM']);if(it.ecc)t.push(['ok','ECC']);t.push(['',`${it.sticks} DIMM`]);}
   if(cat==='cases'){if(it.bench)t.push(['hot','открытый']);if(it.airflow>=0.94)t.push(['ok','mesh']);}
   if(cat==='coolers')t.push([it.type==='aio'?'cy':'',it.type==='aio'?'СЖО':'воздух']);
   return t;
@@ -281,14 +286,20 @@ function renderLib(){
   else if(ui.sort==='power')list.sort((a,b)=>powerMetric(ui.cat,b)-powerMetric(ui.cat,a));
   else if(ui.sort==='year')list.sort((a,b)=>(b.year||0)-(a.year||0));
   $('#libCount').textContent=list.length+' из '+meta.data.length;
+  const freeSlots=ramSlots()-ramUsed();
   $('#libList').innerHTML=list.map(it=>{
     const fit=ui.cat==='platform'?true:quickFit(ui.cat,it,cur.B);
-    return `<div class="ccard ${isSel(ui.cat,it)?'sel':''} ${fit?'':'unfit'}" data-pick="${it.id}">
-      <div class="cc-top"><div class="cc-name">${esc(it.name)}</div><button class="cc-info" data-info="${it.id}" title="Подробно">ⓘ</button></div>
+    const cnt=ui.cat==='ram'?ramCount(it.id):0;
+    const canMore=ui.cat==='ram'&&freeSlots>=it.sticks;
+    const hint=ui.cat==='ram'?(cnt?`Клик — добавить ещё один комплект (сейчас ×${cnt})`:'Клик — добавить комплект'):'';
+    return `<div class="ccard ${isSel(ui.cat,it)?'sel':''} ${fit?'':'unfit'}" data-pick="${it.id}" ${hint?`title="${hint}"`:''}>
+      <div class="cc-top"><div class="cc-name">${esc(it.name)}${cnt?` <span class="tag cy">×${cnt}</span>`:''}</div><button class="cc-info" data-info="${it.id}" title="Подробно">ⓘ</button></div>
       <div class="cc-spec">${esc(specLine(ui.cat,it))}</div>
       <div class="cc-tags">${tags(ui.cat,it).map(([c,s])=>`<span class="tag ${c}">${esc(s)}</span>`).join('')}</div>
       <div class="cc-bottom"><span class="cc-price">${it.price?fmtR(it.price):'в составе платформы'}</span><span class="cc-w">${it.weightG} г</span>
-      <span class="cc-fit">${fit?'<span class="tag ok">✓ встанет</span>':'<span class="tag bad">⚠ конфликт</span>'}</span></div></div>`;
+      <span class="cc-fit">${ui.cat==='ram'
+        ?(canMore?`<span class="tag ${cnt?'cy':'ok'}">${cnt?'＋ ещё комплект':'✓ встанет'}</span>`:'<span class="tag bad">нет свободных DIMM</span>')
+        :(fit?'<span class="tag ok">✓ встанет</span>':'<span class="tag bad">⚠ конфликт</span>')}</span></div></div>`;
   }).join('')||'<div class="empty-note">Ничего не найдено</div>';
   renderTray();
 }
@@ -303,7 +314,7 @@ function renderTray(){
         <select data-unified="1">${opts.map(g=>`<option value="${g}" ${g===state.unifiedGB?'selected':''}>${g} ГБ unified</option>`).join('')}</select></div>
         <div class="fine">${esc(chip.name)}: ${chip.memBWs} ГБ/с общей памяти для CPU и GPU. Модель не пересекает PCIe — offload не нужен.</div></div>`;
     }else{
-      h=`<div class="tray"><h4>Платформа x86</h4><div class="fine">Классическая сборка. Клиенты с CUDA/ROCm/CPU: LM Studio, Ollama, KoboldCpp, Text Generation WebUI.</div></div>`;
+      h=`<div class="tray"><h4>Платформа x86</h4><div class="fine">Классическая сборка. Клиенты с CUDA/ROCm/CPU: LM Studio, Basalt, Ollama, KoboldCpp, Text Generation WebUI.</div></div>`;
     }
   }
   if(cat==='gpus'&&state.gpus.length){
@@ -312,8 +323,15 @@ function renderTray(){
       ${bridgeUI()}</div>`;
   }
   if(cat==='ram'&&state.ram.length&&!state.apple){
-    const used=state.ram.reduce((a,id)=>a+(ramById(id)?.sticks||0),0),slots=cur.B.mb?.memSlots||0;
-    h=`<div class="tray"><h4>Комплекты · ${used}/${slots} DIMM · ${fmtN(state.ram.reduce((a,id)=>a+kitGB(ramById(id)||{sticks:0,perStickGB:0}),0))} ГБ</h4><div class="tray-chips">${state.ram.map((id,i)=>`<span class="tchip">${esc(ramById(id)?.name||id)}<button class="x" data-rdel="${i}">✕</button></span>`).join('')}</div></div>`;
+    const groups=[...new Set(state.ram)].map(id=>({k:ramById(id),n:ramCount(id)})).filter(g=>g.k);
+    const used=ramUsed(),slots=ramSlots();
+    const totalGB=state.ram.reduce((a,id)=>a+kitGB(ramById(id)||{sticks:0,perStickGB:0}),0);
+    h=`<div class="tray"><h4>Комплекты · ${used}/${slots} DIMM · ${fmtN(totalGB)} ГБ</h4>
+      <div class="tray-chips">${groups.map(g=>`<span class="tchip">${esc(g.k.name)}${g.n>1?` <b class="tag cy">×${g.n}</b>`:''}
+        <button class="btn mini" data-rsub="${g.k.id}" title="Убрать один комплект">−</button>
+        <button class="btn mini" data-radd="${g.k.id}" title="Добавить ещё один комплект" ${used+g.k.sticks>slots?'disabled':''}>＋</button>
+        <button class="x" data-rdelall="${g.k.id}" title="Убрать все комплекты этого типа">✕</button></span>`).join('')}</div>
+      <div class="fine">Клик по карточке в списке добавляет ещё один такой же комплект — одинаковые киты складываются. Свободно ${Math.max(0,slots-used)} DIMM.</div></div>`;
   }
   if(cat==='ssds'&&state.ssds.length){
     h=`<div class="tray"><h4>Накопители · M.2 ${state.ssds.filter(id=>ssdById(id)?.iface==='m2').length}/${cur.B.mb?.m2||0} · SATA ${state.ssds.filter(id=>ssdById(id)?.iface==='sata').length}/${cur.B.mb?.sata||0}</h4><div class="tray-chips">${state.ssds.map((id,i)=>`<span class="tchip">${esc(ssdById(id)?.name||id)}<button class="x" data-sdel="${i}">✕</button></span>`).join('')}</div></div>`;
@@ -416,7 +434,7 @@ function renderPorts(){
     $('#portsBox').innerHTML=`<div class="port-group"><h5>Порты Apple Silicon</h5><div class="port-chips">${chips([
       [`Thunderbolt / USB4 ×${u.tb}`,'used'],[u.c20?`USB-C ×${u.c20}`:''],[u.a3?`USB-A ×${u.a3}`:''],['RJ45 '+mb.lan],['Wi-Fi 6E'],['HDMI'],['SDXC'],['Audio 3.5']])}</div></div>
       <div class="port-group"><h5>Накопители</h5><div class="port-chips">${chips([[`M.2 ${B.ssds.length}/${mb.m2}`,B.ssds.length>=mb.m2?'full':'used'],['внутренний SSD Apple','used']])}</div></div>
-      <div class="port-group"><h5>Расширение</h5><div class="port-chips"><span class="pchip full">PCIe-слотов нет — SoC 통합</span></div></div>`;
+      <div class="port-group"><h5>Расширение</h5><div class="port-chips"><span class="pchip full">PCIe-слотов нет — всё в SoC</span></div></div>`;
     return;
   }
   const u=mb.usb,fu={a3:(mb.frontUSB.a3||0)+(B.case?.frontUSB.a3||0),c:(mb.frontUSB.c||0)+(B.case?.frontUSB.c||0)};
@@ -459,13 +477,15 @@ function renderMemory(){
   const uniform=caps.every(c=>c===caps[0]);
   const mode=popCh===0?'—':popCh===1?'Одноканальный ⚠':uniform?`${popCh}-канальный ✓`:'Flex-режим (разные объёмы)';
   const ecc=B.ramKits.every(k=>k.ecc)&&mb.ecc&&B.cpu?.ecc;
+  const kits=[...new Set(state.ram)].map(id=>({k:ramById(id),n:ramCount(id)})).filter(g=>g.k);
   const colors=['#38E1FF','#8B5CF6','#9BE830','#FFB020','#FF5A3C','#3D7BFF','#38BDF8','#F472B6'];
   $('#memBox').innerHTML=`<div class="mem-badges">
     <span class="tag ${popCh>1&&uniform?'ok':'bad'}">${mode}</span><span class="tag cy">${fmtN(cur.perf.ramBW,0)} ГБ/с</span>
     <span class="tag">${fmtN(B.ramKits.reduce((a,k)=>a+kitGB(k),0))} ГБ всего</span><span class="tag ${ecc?'ok':''}">${ecc?'ECC активна':'non-ECC'}</span>
-    <span class="tag">${Math.min(...B.ramKits.map(k=>k.speed))} MT/s</span></div>
+    <span class="tag">${Math.min(...B.ramKits.map(k=>k.speed))} MT/s</span>
+    <span class="tag">${sticks.length}/${mb.memSlots} DIMM</span></div>
     <div class="mem-diagram">${grid.map((c,i)=>`<div class="mem-ch"><h6>CH ${String.fromCharCode(65+i)}</h6>${c.map(s=>s?`<div class="mem-slot f" style="background:${colors[s.ki%colors.length]}">${s.k.perStickGB}Г</div>`:'<div class="mem-slot">пусто</div>').join('')}</div>`).join('')}</div>
-    <div class="fine">Рекомендация: равномерно по каналам (A1→B1→A2→B2). ${popCh<ch&&popCh>0?'Есть свободные каналы — добавьте модули для роста полосы.':''}</div>`;
+    <div class="fine">${kits.map(g=>`${esc(g.k.name)}${g.n>1?` ×${g.n}`:''}`).join(' · ')}. Рекомендация: равномерно по каналам (A1→B1→A2→B2). ${popCh<ch&&popCh>0?'Есть свободные каналы — добавьте модули для роста полосы.':''}</div>`;
 }
 function renderHudTemps(){
   if(!sim||!cur.B)return;const st=sim.stats;
@@ -483,6 +503,19 @@ function renderCompatBanner(){
 }
 
 /* ── выбор компонентов ── */
+function addRamKit(id){
+  const k=ramById(id);if(!k)return false;
+  const used=ramUsed(),slots=ramSlots();
+  if(used+k.sticks>slots){
+    AudioBus.err();
+    toast(`Не хватает DIMM: занято ${used}/${slots}, комплект требует ${k.sticks}`,{type:'warn'});
+    return false;
+  }
+  state.ram.push(id);
+  const n=ramCount(id);
+  toast(n>1?`${k.name} — добавлен ещё комплект (×${n})`:`${k.name} добавлен`,{type:'ok'});
+  return true;
+}
 function pick(cat,id){
   if(!cur.B)return;
   AudioBus.tick();
@@ -497,22 +530,29 @@ function pick(cat,id){
   if(state.apple&&cat!=='ssds'){state.apple=null;toast('Переключено на ПК-сборку');}
   if(cat==='gpus'){const i=state.gpus.indexOf(id);
     if(i>=0)state.gpus.splice(i,1);
-    else{if(state.gpus.length>=4)return toast('Максимум 4 GPU','warn')&&AudioBus.err();state.gpus.push(id);}
+    else{if(state.gpus.length>=4){toast('Максимум 4 GPU',{type:'warn'});AudioBus.err();return;}state.gpus.push(id);}
     if(state.gpus.length!==2)state.bridge=false;}
-  else if(cat==='ram'){const i=state.ram.indexOf(id);
-    if(i>=0)state.ram.splice(i,1);
-    else{const k=ramById(id),used=state.ram.reduce((a,x)=>a+(ramById(x)?.sticks||0),0);
-      if(used+k.sticks>(cur.B.mb?.memSlots||8))return toast('Не хватает DIMM-слотов','warn')&&AudioBus.err();
-      state.ram.push(id);}}
+  else if(cat==='ram'){
+    // повторный клик по добавленному комплекту НЕ удаляет его, а добавляет ещё один
+    if(!addRamKit(id))return;
+  }
   else if(cat==='ssds'){const i=state.ssds.indexOf(id);
-    if(i>=0)state.ssds.splice(i,1);else{if(state.ssds.length>=6)return toast('Максимум 6 накопителей','warn');state.ssds.push(id);}}
+    if(i>=0)state.ssds.splice(i,1);else{if(state.ssds.length>=6){toast('Максимум 6 накопителей',{type:'warn'});return;}state.ssds.push(id);}}
   else if(cat==='fans'){const it=fanById(id);const m=cur.B.case.mounts.find(m=>m.sizes.includes(it.size)&&!(cur.B.layout.radMount?.m.id===m.id));
-    if(!m)return toast('Нет места под '+it.size+' мм в этом корпусе','warn')&&AudioBus.err();
+    if(!m){toast('Нет места под '+it.size+' мм в этом корпусе',{type:'warn'});AudioBus.err();return;}
     state.fans[m.id]={fan:id,count:Math.min(maxCount(m,it.size),(state.fans[m.id]?.count||0)+1||maxCount(m,it.size))};
     toast(it.name+' → '+m.id);}
   else{const key={cpus:'cpu',motherboards:'mb',psus:'psu',cases:'case',coolers:'cooler'}[cat];
     state[key]=id;
-    if(cat==='cases'){const c=caseById(id);const nf={};c.mounts.forEach(m=>{if(state.fans[m.id])nf[m.id]=state.fans[m.id];});state.fans=nf;}}
+    if(cat==='cases'){const c=caseById(id);const nf={};c.mounts.forEach(m=>{if(state.fans[m.id])nf[m.id]=state.fans[m.id];});state.fans=nf;}
+    if(cat==='motherboards'){
+      const mb=mbById(id),used=ramUsed();
+      if(mb&&used>mb.memSlots){
+        const prev=state.ram.slice();
+        while(state.ram.reduce((a,x)=>a+(ramById(x)?.sticks||0),0)>mb.memSlots)state.ram.pop();
+        toast(`Часть комплектов снята: на плате ${mb.memSlots} DIMM`,{type:'warn',action:{label:'Отменить',fn:()=>{state.ram=prev;recompute();}}});
+      }
+    }}
   recompute();
 }
 
@@ -586,15 +626,18 @@ function randomBuild(){
     if(!gpus.length)continue;const gpu=rnd(gpus);
     const rams=RAM_KITS.filter(k=>k.type===mb.memType&&k.sticks<=mb.memSlots&&(mb.rdimmOnly?k.rdimm:!k.rdimm)&&kitGB(k)<=mb.maxRamGB);
     if(!rams.length)continue;const ram=rnd(rams);
+    const ramList=[ram.id];
+    // иногда добираем второй такой же комплект, если есть свободные DIMM
+    if(Math.random()<0.45&&ram.sticks*2<=mb.memSlots&&kitGB(ram)*2<=mb.maxRamGB)ramList.push(ram.id);
     const need=(cpu.tdp+gpu.tdp+100)*1.3;
     const psus=PSUS.filter(p=>c.psuForms.includes(p.form)&&p.lenMM<=c.maxPSUMM&&p.watts>=need);if(!psus.length)continue;
     const psu=rnd(psus);
     const ssds=SSDS.filter(s=>s.iface==='m2'&&mb.m2>0);if(!ssds.length)continue;const ssd=rnd(ssds);
     const fans={};c.mounts.forEach(m=>{if(cooler.type==='aio'&&m.rad.includes(cooler.radMM))return;
       const opts=FANS.filter(f=>m.sizes.includes(f.size));if(opts.length&&Math.random()<0.85){const f=rnd(opts);fans[m.id]={fan:f.id,count:maxCount(m,f.size)};}});
-    const client=rnd(CLIENTS.filter(cl=>/Radeon|RX /.test(gpu.name)?cl.backends.includes('rocm'):cl.backends.includes('cuda')))||CLIENTS[2];
+    const client=rnd(CLIENTS.filter(cl=>/Radeon|RX /.test(gpu.name)?cl.backends.includes('rocm'):cl.backends.includes('cuda')))||CLIENTS[3];
     const st={...structuredClone(DEFAULT),name:'Случайная #'+(100+Math.floor(Math.random()*900)),apple:null,
-      case:c.id,mb:mb.id,cpu:cpu.id,cooler:cooler.id,psu:psu.id,gpus:[gpu.id],ram:[ram.id],ssds:[ssd.id],fans,bridge:false,
+      case:c.id,mb:mb.id,cpu:cpu.id,cooler:cooler.id,psu:psu.id,gpus:[gpu.id],ram:ramList,ssds:[ssd.id],fans,bridge:false,
       set:{...DEFAULT.set,client:client.id}};
     const B=resolve(st);if(!checkCompat(B).some(i=>i.sev==='err')){loadBuild(st,st.name);return;}
   }
@@ -631,9 +674,11 @@ function openDrawer(cat,id){
   const rows=Object.entries(it).filter(([k,v])=>!['id','name','desc','color'].includes(k)&&(typeof v!=='object'||typeof v==='boolean'))
     .map(([k,v])=>`<div class="spec"><i>${esc(k)}</i><b>${typeof v==='boolean'?(v?'да':'нет'):esc(v)}</b></div>`).join('');
   const fit=cat==='platform'?true:(cur.B?quickFit(cat,it,cur.B):true);
+  const cnt=cat==='ram'?ramCount(id):0;
+  const btn=cat==='ram'?(cnt?`Добавить ещё комплект (сейчас ×${cnt})`:'Добавить комплект'):'Выбрать в сборку';
   $('#drawerBody').innerHTML=`<p class="d-desc">${esc(it.desc||specLine(cat,it))}</p>
-    <div class="mem-badges" style="margin-bottom:10px"><span class="tag hot">${it.price?fmtR(it.price):'в составе платформы'}</span><span class="tag">${it.weightG||0} г</span><span class="tag ${fit?'ok':'bad'}">${fit?'✓ совместимо':'⚠ конфликт с текущей сборкой'}</span></div>
-    ${rows}<button class="btn btn-primary" style="width:100%;margin-top:14px" data-dpick="${cat}:${id}">Выбрать в сборку</button>`;
+    <div class="mem-badges" style="margin-bottom:10px"><span class="tag hot">${it.price?fmtR(it.price):'в составе платформы'}</span><span class="tag">${it.weightG||0} г</span><span class="tag ${fit?'ok':'bad'}">${fit?'✓ совместимо':'⚠ конфликт с текущей сборкой'}</span>${cnt?`<span class="tag cy">в сборке ×${cnt}</span>`:''}</div>
+    ${rows}<button class="btn btn-primary" style="width:100%;margin-top:14px" data-dpick="${cat}:${id}">${btn}</button>`;
   $('#drawer').hidden=false;
 }
 
@@ -666,6 +711,13 @@ function bind(){
     const gd=e.target.closest('[data-gdel]');if(gd){state.gpus.splice(+gd.dataset.gdel,1);if(state.gpus.length!==2)state.bridge=false;recompute();return;}
     const gm=e.target.closest('[data-gmove]');if(gm){const [i,d]=gm.dataset.gmove.split(':').map(Number);const j=i+d;
       if(j>=0&&j<state.gpus.length){[state.gpus[i],state.gpus[j]]=[state.gpus[j],state.gpus[i]];recompute();}return;}
+    // RAM: ＋ добавить ещё комплект, − убрать один, ✕ убрать все
+    const ra=e.target.closest('[data-radd]');if(ra){if(addRamKit(ra.dataset.radd))recompute();return;}
+    const rs=e.target.closest('[data-rsub]');if(rs){const i=state.ram.lastIndexOf(rs.dataset.rsub);
+      if(i>=0){state.ram.splice(i,1);recompute();AudioBus.tick();}return;}
+    const rall=e.target.closest('[data-rdelall]');if(rall){const id=rall.dataset.rdelall,prev=state.ram.slice();
+      state.ram=state.ram.filter(x=>x!==id);recompute();AudioBus.err();
+      toast('Комплекты убраны',{type:'warn',action:{label:'Отменить',fn:()=>{state.ram=prev;recompute();}}});return;}
     const rd=e.target.closest('[data-rdel]');if(rd){state.ram.splice(+rd.dataset.rdel,1);recompute();return;}
     const sd=e.target.closest('[data-sdel]');if(sd){state.ssds.splice(+sd.dataset.sdel,1);recompute();return;}
     const mc=e.target.closest('[data-mcount]');if(mc){const [id,d]=mc.dataset.mcount.split(':');const m=cur.B.case.mounts.find(x=>x.id===id);
@@ -701,7 +753,7 @@ function bind(){
   $('#tglOrbit').addEventListener('change',e=>{state.set.orbit=e.target.checked;viewer?.setOrbit(e.target.checked);persist();});
   $('#selQuality').addEventListener('change',e=>{state.set.quality=e.target.value;viewer?.setQuality(e.target.value);persist();});
   document.querySelectorAll('[data-cam]').forEach(b=>b.onclick=()=>{viewer?.camera(b.dataset.cam);AudioBus.tick();});
-  $('#btnShot').onclick=()=>{if(!viewer)return toast('3D недоступен','warn');
+  $('#btnShot').onclick=()=>{if(!viewer)return toast('3D недоступен',{type:'warn'});
     const a=document.createElement('a');a.href=viewer.screenshot();a.download='riglab-'+state.name.replace(/\s+/g,'_')+'.png';a.click();toast('Снимок PNG сохранён',{type:'ok'});};
   $('#btnResetBuild').onclick=()=>{const prev=structuredClone(state);loadBuild(structuredClone(DEFAULT),'Стартовый стенд');
     toast('Сборка сброшена',{action:{label:'Отменить',fn:()=>loadBuild(prev,prev.name)}});};
@@ -745,7 +797,7 @@ function bind(){
   $('#btnExport').onclick=()=>download(state.name+'.json',JSON.stringify(state,null,2));
   $('#btnImport').onclick=()=>$('#fileImport').click();
   $('#fileImport').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;
-    const r=new FileReader();r.onload=()=>{try{const st=JSON.parse(r.result);if(st.v!==1)throw 0;closeModal('#mBuilds');loadBuild(st,st.name);}catch(_){toast('Неверный файл сборки','err');}};r.readAsText(f);e.target.value='';});
+    const r=new FileReader();r.onload=()=>{try{const st=JSON.parse(r.result);if(st.v!==1)throw 0;closeModal('#mBuilds');loadBuild(st,st.name);}catch(_){toast('Неверный файл сборки',{type:'err'});}};r.readAsText(f);e.target.value='';});
   $('#drawerBody').addEventListener('click',e=>{const p=e.target.closest('[data-dpick]');if(p){const [cat,id]=p.dataset.dpick.split(':');$('#drawer').hidden=true;pick(cat,id);}});
   $('#mtabs').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(!b)return;
     document.body.dataset.view=b.dataset.view;document.querySelectorAll('#mtabs button').forEach(x=>x.classList.toggle('on',x===b));AudioBus.tick();});
