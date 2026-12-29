@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // WebGL-стенд на собственном микро-движке µGL (gl.js). Полностью офлайн, без сторонних библиотек.
+// Зонд температуры привязан к плоскости выбранного среза.
 import {Engine,Node,Orbit,geoBox,geoPlane,geoCyl,geoSphere,geoTorus,geoDisc,geoTube,geoLines,rayBox} from './gl.js';
 import {cmap,TAMB} from '../engine/thermal.js';
 
@@ -184,7 +185,7 @@ export async function createViewer(wrap,hooks){
     probeB={x0:I.x0,y0:I.y0,z0:I.z0,x1:L.x1,y1:L.yTop,z1:L.z1};
     if(!probeActive){probePos[0]=L.gpus[0]?(L.gpus[0].b.x0+L.gpus[0].b.x1)/2:I.x0+I.W*0.4;
       probePos[1]=I.y0+I.H*0.45;probePos[2]=L.gpus[0]?L.gpus[0].b.z1-0.03:I.z0+I.D*0.6;probeActive=true;}
-    clampProbe();
+    snapProbe();clampProbe();
     updateSliceGeom();
     buildParticles(pCount);
     const maxD=Math.max(c.dimsMM[0],c.dimsMM[2])/1000;
@@ -195,6 +196,11 @@ export async function createViewer(wrap,hooks){
     probePos[0]=Math.max(I.x0+0.005,Math.min(L.x1-0.005,probePos[0]));
     probePos[1]=Math.max(I.y0+0.005,Math.min(L.yTop-0.005,probePos[1]));
     probePos[2]=Math.max(I.z0+0.005,Math.min(L.z1-0.005,probePos[2]));}
+  // проекция зонда на плоскость активного среза
+  function snapProbe(){if(!L||!sliceCfg.on)return;const I=L.I;
+    if(sliceCfg.axis==='x')probePos[0]=I.x0+sliceCfg.pos*I.W;
+    else if(sliceCfg.axis==='y')probePos[1]=I.y0+sliceCfg.pos*I.H;
+    else probePos[2]=I.z0+sliceCfg.pos*I.D;}
   function sliceQuad(){const I=L.I,t=sliceCfg.pos;
     if(sliceCfg.axis==='x'){const x=I.x0+t*I.W;return [[x,I.y0,I.z0],[x,I.y0,L.z1],[x,L.yTop,L.z1],[x,L.yTop,I.z0]];}
     if(sliceCfg.axis==='y'){const y=I.y0+t*I.H;return [[I.x0,y,I.z0],[L.x1,y,I.z0],[L.x1,y,L.z1],[I.x0,y,L.z1]];}
@@ -241,9 +247,18 @@ export async function createViewer(wrap,hooks){
     if(downXY&&moved<6&&ptrs.size===0&&probeB){
       const r=canvas.getBoundingClientRect();
       const nx=(e.clientX-r.left)/r.width*2-1,ny=-((e.clientY-r.top)/r.height*2-1);
-      const ray=cam.ray(nx,ny,r.width/r.height);const t=rayBox(ray.o,ray.d,probeB);
-      if(t!==null){probePos[0]=ray.o[0]+ray.d[0]*t;probePos[1]=ray.o[1]+ray.d[1]*t;probePos[2]=ray.o[2]+ray.d[2]*t;
-        clampProbe();hooks.onProbePlace&&hooks.onProbePlace();}}
+      const ray=cam.ray(nx,ny,r.width/r.height);
+      let p=null;
+      // если срез включён — ставим зонд точно в точку пересечения луча с плоскостью среза
+      if(sliceCfg.on){
+        const I=L.I,i=sliceCfg.axis==='x'?0:sliceCfg.axis==='y'?1:2;
+        const plane=i===0?I.x0+sliceCfg.pos*I.W:i===1?I.y0+sliceCfg.pos*I.H:I.z0+sliceCfg.pos*I.D;
+        if(Math.abs(ray.d[i])>1e-6){const t=(plane-ray.o[i])/ray.d[i];
+          if(t>0){const q=[ray.o[0]+ray.d[0]*t,ray.o[1]+ray.d[1]*t,ray.o[2]+ray.d[2]*t];
+            if(q[0]>=I.x0&&q[0]<=L.x1&&q[1]>=I.y0&&q[1]<=L.yTop&&q[2]>=I.z0&&q[2]<=L.z1)p=q;}}
+      }
+      if(!p){const t=rayBox(ray.o,ray.d,probeB);if(t!==null)p=[ray.o[0]+ray.d[0]*t,ray.o[1]+ray.d[1]*t,ray.o[2]+ray.d[2]*t];}
+      if(p){probePos[0]=p[0];probePos[1]=p[1];probePos[2]=p[2];snapProbe();clampProbe();hooks.onProbePlace&&hooks.onProbePlace();}}
     downXY=null;};
   const onCancel=e=>ptrs.delete(e.pointerId);
   const onWheel=e=>{e.preventDefault();cam.zoom(e.deltaY*0.0012);stopAuto();};
@@ -285,7 +300,7 @@ export async function createViewer(wrap,hooks){
     rebuild,
     setField(s){sim=s;updateSliceTex();},
     refreshSlice(){updateSliceTex();},
-    setSlice(cfg){sliceCfg={...sliceCfg,...cfg};updateSliceGeom();if(sliceNode)sliceNode.visible=sliceCfg.on&&!!sim;},
+    setSlice(cfg){sliceCfg={...sliceCfg,...cfg};updateSliceGeom();snapProbe();clampProbe();if(sliceNode)sliceNode.visible=sliceCfg.on&&!!sim;},
     setParticles(n){buildParticles(n);},
     setSettings(s){set=s;pw=s._pw||pw;},
     setPower(p){pw=p;},
