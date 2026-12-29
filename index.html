@@ -4,12 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>RIG//LAB — термостенд ПК-сборок · LLM · WebGL</title>
-<meta name="description" content="Офлайн-симулятор конфигураций ПК: энергия, термодинамика корпуса, скорость LLM, рекорды сборок. Без внешних зависимостей.">
+<meta name="description" content="Офлайн-симулятор ПК: термодинамика, LLM, экспорт BOM/PDF/PNG. Без внешних зависимостей.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338E1FF'/%3E%3Cstop offset='1' stop-color='%238B5CF6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 3 28 9v14L16 29 4 23V9z' fill='none' stroke='url(%23g)' stroke-width='2.4'/%3E%3Cpath d='M4 9l12 6 12-6M16 15v14' fill='none' stroke='url(%23g)' stroke-width='2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 <style>
-/* Офлайн-шрифты: системные стеки с кириллицей, без веб-загрузок.
-   Размещено ПОСЛЕ ссылки на style.css — переопределяет шрифтовые переменные. */
 :root{
   --fD:'Bahnschrift','Avenir Next Condensed','Segoe UI Variable Display','Segoe UI',system-ui,sans-serif;
   --fB:'Segoe UI Variable Text','Segoe UI',system-ui,-apple-system,'Helvetica Neue',sans-serif;
@@ -19,60 +17,51 @@
 </head>
 <body data-view="stage">
 <div id="bgfx" aria-hidden="true"></div>
-
 <header id="topbar">
-  <div class="logo" title="RIG//LAB — инженерный термостенд">
+  <div class="logo" title="RIG//LAB">
     <svg viewBox="0 0 32 32" class="logo-cube"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38E1FF"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs><path d="M16 3 28 9v14L16 29 4 23V9z" fill="none" stroke="url(#lg)" stroke-width="2.4"/><path d="M4 9l12 6 12-6M16 15v14" fill="none" stroke="url(#lg)" stroke-width="2"/></svg>
     <div class="logo-t"><b>RIG<span>//</span>LAB</b><i>термостенд сборок ПК</i></div>
   </div>
-  <input id="buildName" class="build-name" maxlength="42" value="Стартовый стенд" title="Название сборки" aria-label="Название сборки">
+  <input id="buildName" class="build-name" maxlength="42" value="Стартовый стенд" aria-label="Название сборки">
   <div class="chips">
-    <span class="chip c-w"  title="Потребление из розетки при текущей нагрузке"><b id="chipW">—</b><i>Вт</i></span>
-    <span class="chip c-db" title="Акустический шум, 1 м"><b id="chipDb">—</b><i>дБА</i></span>
-    <span class="chip c-p"  title="Сумма комплектующих"><b id="chipPrice">—</b><i>₽</i></span>
-    <span class="chip c-kg" title="Общий вес сборки"><b id="chipKg">—</b><i>кг</i></span>
+    <span class="chip c-w"><b id="chipW">—</b><i>Вт</i></span>
+    <span class="chip c-db"><b id="chipDb">—</b><i>дБА</i></span>
+    <span class="chip c-p"><b id="chipPrice">—</b><i>₽</i></span>
+    <span class="chip c-kg"><b id="chipKg">—</b><i>кг</i></span>
   </div>
   <div class="top-actions">
-    <button id="btnSound" class="ibtn" title="Звук: шум вентиляторов следует за оборотами" aria-label="Звук"></button>
-    <button id="btnRandom" class="ibtn" title="Случайная совместимая сборка" aria-label="Случайная сборка"></button>
-    <button id="btnShare" class="ibtn" title="Скопировать ссылку на сборку" aria-label="Поделиться"></button>
-    <button id="btnBuilds" class="btn btn-ghost" title="Сохранённые сборки и пресеты">Сборки</button>
-    <button id="btnRecords" class="btn btn-primary" title="Таблицы рекордов">🏆 Рекорды</button>
-    <button id="lanChip" class="lan" title="Состояние LAN-сервера рекордов"><span class="dot"></span><span id="lanChipT">локально</span></button>
+    <button id="btnSound" class="ibtn" title="Звук" aria-label="Звук"></button>
+    <button id="btnRandom" class="ibtn" title="Случайная сборка" aria-label="Случайная"></button>
+    <button id="btnShare" class="ibtn" title="Ссылка" aria-label="Поделиться"></button>
+    <button id="btnBuilds" class="btn btn-ghost">Сборки / Экспорт</button>
+    <button id="btnRecords" class="btn btn-primary">🏆 Рекорды</button>
+    <button id="lanChip" class="lan"><span class="dot"></span><span id="lanChipT">локально</span></button>
   </div>
 </header>
-
 <main id="app">
-  <!-- ══════════ БИБЛИОТЕКА ══════════ -->
   <aside id="lib" class="panel view-lib">
     <div class="p-head"><h2>Библиотека компонентов</h2><span id="libCount" class="count"></span></div>
     <div class="lib-tools">
-      <div class="search"><input id="libSearch" type="search" placeholder="Поиск по названию…" autocomplete="off"></div>
+      <div class="search"><input id="libSearch" type="search" placeholder="Поиск…" autocomplete="off"></div>
       <div class="lib-row2">
-        <select id="libSort" title="Сортировка">
-          <option value="def">По умолчанию</option><option value="priceA">Цена ↑</option><option value="priceD">Цена ↓</option>
-          <option value="power">Мощность ↓</option><option value="year">Новизна ↓</option>
-        </select>
-        <label class="switch sm" title="Скрыть несовместимое с текущей сборкой"><input type="checkbox" id="libFit"><span></span><em>совместимые</em></label>
+        <select id="libSort"><option value="def">По умолчанию</option><option value="priceA">Цена ↑</option><option value="priceD">Цена ↓</option><option value="power">Мощность ↓</option><option value="year">Новизна ↓</option></select>
+        <label class="switch sm"><input type="checkbox" id="libFit"><span></span><em>совместимые</em></label>
       </div>
+      <p class="fine" style="margin-top:6px">Перетащите карточку на 3D-стенд, чтобы установить компонент.</p>
     </div>
-    <nav id="catRail" aria-label="Категории"></nav>
-    <div id="libTray"></div>
-    <div id="libList" class="lib-list"></div>
+    <nav id="catRail"></nav><div id="libTray"></div><div id="libList" class="lib-list"></div>
   </aside>
-
-  <!-- ══════════ СТЕНД ══════════ -->
   <section id="stage" class="view-stage">
     <div id="viewport">
       <div id="hudProbe" class="hud">
-        <div class="hud-title">Зонд в точке</div>
+        <div class="hud-title">Зонд на срезе</div>
         <div class="probe-grid">
           <div class="pv big"><b id="pT">—</b><i>°C</i></div>
           <div class="pv"><b id="pP">—</b><i>Па Δp</i></div>
           <div class="pv"><b id="pV">—</b><i>м/с</i></div>
           <div class="pv"><b id="pL">—</b><i>л/с·100см²</i></div>
         </div>
-        <div id="pPos" class="probe-pos">кликните по объёму корпуса</div>
+        <div id="pPos" class="probe-pos">клик по объёму — зонд, клик по детали — выбор</div>
       </div>
       <div id="hudTemps" class="hud temps"></div>
       <div id="compatBanner" class="compat-banner" hidden></div>
@@ -83,132 +72,108 @@
         <div id="legBar" class="leg-bar"></div>
         <div class="leg-mm"><span id="legMin">24°</span><span id="legMax">95°</span></div>
       </div>
-      <div id="hudHint" class="hint">вращение — перетаскивание · зум — колесо · зонд — клик</div>
-      <div id="glFallback" class="gl-fallback" hidden>
-        <div><h3>WebGL недоступен</h3><p>3D-стенд отключён, но вся аналитика — энергия, LLM, совместимость, рекорды — продолжает работать.</p></div>
-      </div>
+      <div id="hudHint" class="hint">орбита — перетаскивание · зум — колесо · клик по детали — выбор · drop — установка</div>
+      <div id="glFallback" class="gl-fallback" hidden><div><h3>WebGL недоступен</h3><p>Аналитика, LLM, экспорт и рекорды продолжают работать.</p></div></div>
     </div>
     <div id="dock">
-      <div class="dg"><label>Нагрузка</label>
-        <select id="selLoad"><option value="idle">Простой</option><option value="llm" selected>LLM-инференс</option><option value="stress">Стресс FP32+RT</option></select></div>
+      <div class="dg"><label>Нагрузка</label><select id="selLoad"><option value="idle">Простой</option><option value="llm" selected>LLM</option><option value="stress">Стресс</option></select></div>
       <div class="dg"><label>Вентиляторы <b id="fanVal">60%</b></label><input type="range" id="rngFan" min="15" max="100" value="60"></div>
+      <div class="dg"><label>Exploded <b id="explodeVal">0%</b></label><input type="range" id="rngExplode" min="0" max="100" value="0"></div>
       <div class="dg"><label>Частицы <b id="partVal">1800</b></label><input type="range" id="rngPart" min="0" max="4000" step="100" value="1800"></div>
-      <div class="dg"><label>Срез поля</label>
-        <div class="rowc"><label class="switch sm"><input type="checkbox" id="tglSlice" checked><span></span></label>
+      <div class="dg"><label>Срез</label><div class="rowc"><label class="switch sm"><input type="checkbox" id="tglSlice" checked><span></span></label>
         <div class="seg" id="segAxis"><button data-ax="x" class="on">X</button><button data-ax="y">Y</button><button data-ax="z">Z</button></div></div></div>
       <div class="dg"><label>Позиция <b id="sliceVal">45%</b></label><input type="range" id="rngSlice" min="2" max="98" value="45"></div>
-      <div class="dg"><label>Поле</label>
-        <select id="selField"><option value="t">Температура</option><option value="p">Давление</option><option value="v">Скорость</option></select></div>
-      <div class="dg"><label>Отображение</label>
-        <div class="rowc">
-          <label class="switch sm" title="Проводной каркас"><input type="checkbox" id="tglWire"><span></span><em>каркас</em></label>
-          <label class="switch sm" title="Медленный автооблёт"><input type="checkbox" id="tglOrbit" checked><span></span><em>облёт</em></label>
-        </div></div>
-      <div class="dg"><label>Качество</label>
-        <select id="selQuality"><option value="high" selected>Высокое</option><option value="low">Экономное</option></select></div>
-      <div class="dg"><label>Камера</label>
-        <div class="rowc cams"><button class="btn mini" data-cam="iso" title="Изометрия">¾</button><button class="btn mini" data-cam="front" title="Спереди">Ф</button><button class="btn mini" data-cam="side" title="Сбоку (стекло)">Б</button><button class="btn mini" data-cam="top" title="Сверху">В</button></div></div>
-      <div class="dg"><label>Действия</label>
-        <div class="rowc"><button id="btnShot" class="btn mini" title="Снимок стенда в PNG">PNG</button><button id="btnResetBuild" class="btn mini danger" title="Сбросить к стартовой сборке">Сброс</button></div></div>
+      <div class="dg"><label>Поле</label><select id="selField"><option value="t">Температура</option><option value="p">Давление</option><option value="v">Скорость</option></select></div>
+      <div class="dg"><label>Отображение</label><div class="rowc">
+        <label class="switch sm"><input type="checkbox" id="tglHotspots" checked><span></span><em>подписи</em></label>
+        <label class="switch sm"><input type="checkbox" id="tglWire"><span></span><em>каркас</em></label>
+        <label class="switch sm"><input type="checkbox" id="tglOrbit" checked><span></span><em>облёт</em></label></div></div>
+      <div class="dg"><label>Качество</label><select id="selQuality"><option value="high" selected>Высокое (тени+SSAO)</option><option value="low">Экономное</option></select></div>
+      <div class="dg"><label>Камера</label><div class="rowc cams"><button class="btn mini" data-cam="iso">¾</button><button class="btn mini" data-cam="front">Ф</button><button class="btn mini" data-cam="side">Б</button><button class="btn mini" data-cam="top">В</button></div></div>
+      <div class="dg"><label>Действия</label><div class="rowc"><button id="btnShot" class="btn mini">PNG</button><button id="btnResetBuild" class="btn mini danger">Сброс</button></div></div>
     </div>
   </section>
-
-  <!-- ══════════ АНАЛИЗ ══════════ -->
   <aside id="analysis" class="panel view-analysis">
     <div class="p-head"><h2>Анализ сборки</h2></div>
     <div class="a-scroll">
-      <details open class="sec">
-        <summary><span class="s-ico vio">⚡</span>Скорость LLM <em class="s-sub">prefill · генерация</em></summary>
+      <details open class="sec"><summary><span class="s-ico vio">⚡</span>Скорость LLM <em class="s-sub">batch · KV · spec-dec</em></summary>
         <div class="sec-body">
           <div class="llm-controls">
             <div class="seg" id="segQuant"><button data-q="q4" class="on">Q4</button><button data-q="q8">Q8</button><button data-q="fp16">FP16</button></div>
-            <select id="selCtx" title="Длина контекста"><option value="2048">ctx 2K</option><option value="8192" selected>ctx 8K</option><option value="32768">ctx 32K</option><option value="131072">ctx 128K</option></select>
-            <select id="selScheme" title="Схема multi-GPU"><option value="auto" selected>Схема: авто</option><option value="pipe">Конвейер (послед.)</option><option value="tensor">Тензор (паралл.)</option></select>
+            <select id="selCtx"><option value="2048">ctx 2K</option><option value="8192" selected>ctx 8K</option><option value="32768">ctx 32K</option><option value="131072">ctx 128K</option></select>
+            <select id="selScheme"><option value="auto" selected>Авто</option><option value="pipe">Конвейер</option><option value="tensor">Тензор</option></select>
           </div>
-		  <div id="llmClientRow"></div>
           <div id="llmRows"></div>
-          <p class="fine">★ — обязательные модели каталога. Offload: часть весов стримится из RAM по PCIe. Оценки инженерные, ±25%.</p>
-        </div>
-      </details>
-      <details open class="sec">
-        <summary><span class="s-ico cyan">∑</span>Вычисления <em class="s-sub">FP32 · FP64 · RT</em></summary>
+        </div></details>
+      <details open class="sec"><summary><span class="s-ico cyan">∑</span>Вычисления <em class="s-sub">FP32 · FP64 · RT</em></summary>
         <div class="sec-body">
           <div class="tiles"><div class="tile t-cyan"><b id="tileFp32">—</b><i>TFLOPS FP32</i><div class="tbar"><span id="barFp32"></span></div></div>
           <div class="tile t-vio"><b id="tileFp64">—</b><i>TFLOPS FP64</i><div class="tbar"><span id="barFp64"></span></div></div>
           <div class="tile t-hot"><b id="tileRt">—</b><i>GRays/s RT</i><div class="tbar"><span id="barRt"></span></div></div></div>
           <div id="throttleNote"></div><div id="gpuContrib" class="contrib"></div>
-        </div>
-      </details>
-      <details open class="sec">
-        <summary><span class="s-ico amber">🔥</span>Энергия и шум</summary>
-        <div class="sec-body" id="energyBox"></div>
-      </details>
-      <details open class="sec">
-        <summary><span class="s-ico red">⚠</span>Совместимость и габариты</summary>
-        <div class="sec-body" id="compatList"></div>
-      </details>
-      <details class="sec">
-        <summary><span class="s-ico blue">⇄</span>Порты подключения</summary>
-        <div class="sec-body" id="portsBox"></div>
-      </details>
-      <details class="sec">
-        <summary><span class="s-ico lime">≡</span>Каналы памяти</summary>
-        <div class="sec-body" id="memBox"></div>
-      </details>
+        </div></details>
+      <details open class="sec"><summary><span class="s-ico amber">🔥</span>Энергия · шум · сопротивление</summary><div class="sec-body" id="energyBox"></div></details>
+      <details open class="sec"><summary><span class="s-ico red">⚠</span>Совместимость</summary><div class="sec-body" id="compatList"></div></details>
+      <details class="sec"><summary><span class="s-ico blue">⇄</span>Порты</summary><div class="sec-body" id="portsBox"></div></details>
+      <details class="sec"><summary><span class="s-ico lime">≡</span>Каналы памяти</summary><div class="sec-body" id="memBox"></div></details>
     </div>
-    <div class="a-foot">
-      <div class="sums"><b id="sumPrice">—</b><span id="sumKg">—</span></div>
-      <div class="rowc"><button id="btnSaveBuild2" class="btn btn-ghost">Сохранить</button><button id="btnSubmit2" class="btn btn-primary">В рекорды 🏆</button></div>
-    </div>
+    <div class="a-foot"><div class="sums"><b id="sumPrice">—</b><span id="sumKg">—</span></div>
+      <div class="rowc"><button id="btnSaveBuild2" class="btn btn-ghost">Сохранить</button><button id="btnSubmit2" class="btn btn-primary">В рекорды 🏆</button></div></div>
   </aside>
 </main>
+<nav id="mtabs"><button data-view="lib"><span>▤</span>Компоненты</button><button data-view="stage" class="on"><span>◈</span>Стенд</button><button data-view="analysis"><span>∿</span>Анализ</button></nav>
 
-<nav id="mtabs" aria-label="Разделы">
-  <button data-view="lib"><span>▤</span>Компоненты</button>
-  <button data-view="stage" class="on"><span>◈</span>Стенд</button>
-  <button data-view="analysis"><span>∿</span>Анализ</button>
-</nav>
-
-<!-- ══════════ РЕКОРДЫ ══════════ -->
-<div class="modal" id="mRecords" hidden>
-  <div class="m-back" data-close></div>
-  <div class="m-card wide">
-    <div class="m-head"><h2>🏆 Таблицы рекордов</h2><button class="ibtn" data-close aria-label="Закрыть">✕</button></div>
-    <div id="recTabs" class="rec-tabs"></div>
-    <p id="recHead" class="rec-head"></p>
+<div class="modal" id="mRecords" hidden><div class="m-back" data-close></div>
+  <div class="m-card wide"><div class="m-head"><h2>🏆 Таблицы рекордов</h2><button class="ibtn" data-close>✕</button></div>
+    <div id="recTabs" class="rec-tabs"></div><p id="recHead" class="rec-head"></p>
     <div class="rec-wrap"><table class="rec-table"><thead><tr><th>#</th><th>Инженер</th><th>Сборка</th><th>Профиль</th><th class="num">Балл</th><th></th></tr></thead><tbody id="recBody"></tbody></table>
-      <div id="recEmpty" class="rec-empty" hidden>Пока пусто — станьте первым!</div></div>
-    <div class="rec-submit">
-      <div class="rs-row"><input id="nick" maxlength="24" placeholder="Ваш позывной" value="Инженер"><div id="scorePreview" class="score-preview"></div><button id="btnSend" class="btn btn-primary">Отправить сборку</button></div>
-      <div id="sendHint" class="fine"></div>
-    </div>
-    <details class="srv">
-      <summary>🖧 LAN-сервер рекордов <span id="lanDot" class="dot off"></span><span id="lanText" class="fine">локальный режим</span></summary>
-      <div class="srv-body">
-        <p>Рекорды хранятся в браузере. Чтобы собирать рекорды всей локальной сети, запустите нулевой по зависимостям сервер из репозитория:</p>
-        <pre id="srvCmd">node server.js   # порт 8080, раздаёт сайт + /api/records</pre>
-        <div class="rowc"><button id="btnCopyCmd" class="btn mini">Копировать команду</button><a class="btn mini" href="server.js" download>Скачать server.js</a></div>
-        <p class="fine">Откройте напечатанный адрес вида <b>http://192.168.x.x:8080</b> на всех машинах сети — рекорды синхронизируются автоматически. Интернет не нужен.</p>
-        <div class="rowc"><input id="srvUrl" placeholder="Адрес сервера (пусто = этот же хост)"><button id="btnSrvTest" class="btn mini">Проверить</button></div>
-        <div id="srvWarn" class="fine warn"></div>
-      </div>
-    </details>
-  </div>
-</div>
+      <div id="recEmpty" class="rec-empty" hidden>Пока пусто</div></div>
+    <div class="rec-submit"><div class="rs-row"><input id="nick" maxlength="24" value="Инженер"><div id="scorePreview" class="score-preview"></div><button id="btnSend" class="btn btn-primary">Отправить</button></div>
+      <div id="sendHint" class="fine"></div></div>
+    <details class="srv"><summary>🖧 LAN-сервер <span id="lanDot" class="dot off"></span><span id="lanText" class="fine">локально</span></summary>
+      <div class="srv-body"><pre id="srvCmd">node server.js</pre>
+        <div class="rowc"><button id="btnCopyCmd" class="btn mini">Копировать</button><a class="btn mini" href="server.js" download>Скачать server.js</a></div>
+        <div class="rowc"><input id="srvUrl" placeholder="Адрес сервера"><button id="btnSrvTest" class="btn mini">Проверить</button></div>
+        <div id="srvWarn" class="fine warn"></div></div></details>
+  </div></div>
 
-<!-- ══════════ СБОРКИ ══════════ -->
-<div class="modal" id="mBuilds" hidden>
-  <div class="m-back" data-close></div>
-  <div class="m-card">
-    <div class="m-head"><h2>Мои сборки</h2><button class="ibtn" data-close aria-label="Закрыть">✕</button></div>
-    <h3 class="m-sub">Пресеты лаборатории</h3><div id="presetGrid" class="preset-grid"></div>
+<div class="modal" id="mBuilds" hidden><div class="m-back" data-close></div>
+  <div class="m-card wide"><div class="m-head"><h2>Сборки · Экспорт · BOM</h2><button class="ibtn" data-close>✕</button></div>
+    <h3 class="m-sub">Экспорт спецификации</h3>
+    <div class="rowc mt"><button id="btnExpPDF" class="btn btn-primary">PDF (печать)</button><button id="btnExpPNG" class="btn btn-primary">PNG-спека</button>
+      <button id="btnExpCSV" class="btn btn-ghost">BOM CSV</button><button id="btnExpHTML" class="btn btn-ghost">BOM HTML со ссылками</button></div>
+    <h3 class="m-sub">Спецификация (BOM) — ссылки на маркетплейс</h3>
+    <div class="bom-wrap"><table class="bom"><thead><tr><th>Категория</th><th>Компонент</th><th class="n">×</th><th class="n">Цена ₽</th><th class="n">Сумма ₽</th><th class="n">Вес г</th><th>Характеристики</th></tr></thead>
+      <tbody id="bomBody"></tbody><tfoot><tr><td colspan="4">ИТОГО</td><td class="n" id="bomTotal">—</td><td class="n" id="bomWeight">—</td><td></td></tr></tfoot></table></div>
+    <h3 class="m-sub">Пресеты</h3><div id="presetGrid" class="preset-grid"></div>
     <h3 class="m-sub">Сохранённые</h3><div id="savedList" class="saved-list"></div>
-    <div class="save-row"><input id="saveName" maxlength="42" placeholder="Название сборки"><button id="btnDoSave" class="btn btn-primary">Сохранить текущую</button></div>
-    <div class="rowc mt"><button id="btnExport" class="btn btn-ghost">Экспорт JSON</button><button id="btnImport" class="btn btn-ghost">Импорт JSON</button><button id="btnShare2" class="btn btn-ghost">Ссылка на сборку</button><input type="file" id="fileImport" accept=".json,application/json" hidden></div>
-  </div>
-</div>
+    <div class="save-row"><input id="saveName" maxlength="42" placeholder="Название"><button id="btnDoSave" class="btn btn-primary">Сохранить текущую</button></div>
+    <div class="rowc mt"><button id="btnExport" class="btn btn-ghost">Экспорт JSON</button><button id="btnImport" class="btn btn-ghost">Импорт JSON</button><button id="btnShare2" class="btn btn-ghost">Ссылка</button><input type="file" id="fileImport" accept=".json" hidden></div>
+  </div></div>
 
-<div id="drawer" class="drawer" hidden><div class="m-back" data-close></div><div class="d-card"><div class="m-head"><h2 id="drawerTitle">Компонент</h2><button class="ibtn" data-close aria-label="Закрыть">✕</button></div><div id="drawerBody" class="d-body"></div></div></div>
+<div class="modal" id="mImport" hidden><div class="m-back" data-close></div>
+  <div class="m-card"><div class="m-head"><h2>Импорт модели</h2><button class="ibtn" data-close>✕</button></div>
+    <h3 class="m-sub">Файл GGUF или config.json</h3>
+    <input type="file" id="impFile" accept=".gguf,.json" class="file-in">
+    <p class="fine">GGUF: читаются метаданные (архитектура, слои, hidden, KV-головы, контекст). Тензоры не загружаются.</p>
+    <h3 class="m-sub">Вставить config.json</h3>
+    <textarea id="impPaste" rows="5" placeholder='{"num_hidden_layers":48,"hidden_size":5120,"num_key_value_heads":8,...}'></textarea>
+    <button id="btnImpPaste" class="btn btn-ghost mt">Разобрать JSON</button>
+    <h3 class="m-sub">Ручной ввод</h3>
+    <div class="imp-grid">
+      <label>Название<input id="impName" value="My model"></label>
+      <label>Params, B<input id="impParams" type="number" step="0.1" value="35"></label>
+      <label>Active, B<input id="impActive" type="number" step="0.1" value="35"></label>
+      <label>Слои<input id="impLayers" type="number" value="64"></label>
+      <label>Hidden<input id="impHidden" type="number" value="6144"></label>
+      <label>KV-головы<input id="impKV" type="number" value="8"></label>
+      <label>Head dim<input id="impHead" type="number" value="128"></label>
+      <label>Ctx max<input id="impCtx" type="number" value="131072"></label>
+    </div>
+    <button id="btnImpManual" class="btn btn-primary mt">Добавить модель</button>
+  </div></div>
+
+<div id="drawer" class="drawer" hidden><div class="m-back" data-close></div><div class="d-card"><div class="m-head"><h2 id="drawerTitle">Компонент</h2><button class="ibtn" data-close>✕</button></div><div id="drawerBody" class="d-body"></div></div></div>
 <div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/app.js"></script>
 </body>
