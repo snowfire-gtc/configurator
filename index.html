@@ -125,6 +125,7 @@
             <select id="selCtx" title="Длина контекста"><option value="2048">ctx 2K</option><option value="8192" selected>ctx 8K</option><option value="32768">ctx 32K</option><option value="131072">ctx 128K</option></select>
             <select id="selScheme" title="Схема multi-GPU"><option value="auto" selected>Схема: авто</option><option value="pipe">Конвейер (послед.)</option><option value="tensor">Тензор (паралл.)</option></select>
           </div>
+		  <div id="llmClientRow"></div>
           <div id="llmRows"></div>
           <p class="fine">★ — обязательные модели каталога. Offload: часть весов стримится из RAM по PCIe. Оценки инженерные, ±25%.</p>
         </div>

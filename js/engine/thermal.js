@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 snowfire-gtc — RIG//LAB
-// Упрощённая стационарная CFD: сетка ~2 см, струи вентиляторов, плавучесть, проекция давления (Jacobi),
-// апвинд-адвекция + диффузия с монотонным лимитером. Все входы/выходы защищены от NaN.
+// Уточнённая термодинамика: источники получают фактическую мощность из энергобаланса,
+// поверхностная температура считается по локальному воздуху и обдуву, есть двусторонняя
+// связь "поле -> кристалл -> троттлинг -> мощность источника". Выходы защищены от NaN.
 const TAMB=24;
 const fin=(v,f)=>Number.isFinite(v)?v:f;
-export function cmap(t){t=Math.max(0,Math.min(1,fin(t,0)));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+export function cmap(t){t=clamp(fin(t,0),0,1);
   const S=[[11,30,58],[21,101,192],[56,225,255],[155,232,48],[255,176,32],[255,90,60],[255,243,224]];
   const f=t*(S.length-1),i=Math.min(S.length-2,Math.floor(f)),u=f-i;
   return [S[i][0]+(S[i+1][0]-S[i][0])*u,S[i][1]+(S[i+1][1]-S[i][1])*u,S[i][2]+(S[i+1][2]-S[i][2])*u];}
-export function cmapDiv(t){t=Math.max(-1,Math.min(1,fin(t,0)));
+export function cmapDiv(t){t=clamp(fin(t,0),-1,1);
   if(t<0){const u=-t;return [12+49*u,17+106*u,28+227*u];}
   const u=t;return [12+243*u,17+73*u,28+32*u];}
 export class ThermalSim{
@@ -21,61 +23,126 @@ export class ThermalSim{
     const N=this.nx*this.ny*this.nz;this.N=N;
     this.T=new Float32Array(N).fill(TAMB);this.p=new Float32Array(N);this.ps=new Float32Array(N);
     this.vx=new Float32Array(N);this.vy=new Float32Array(N);this.vz=new Float32Array(N);
-    this.solid=new Uint8Array(N);this.srcT=new Float32Array(N);
+    this.solid=new Uint8Array(N);this.srcT=new Float32Array(N).fill(TAMB);
     this.hx=I.W/this.nx;this.hy=I.H/this.ny;this.hz=I.D/this.nz;
-    this.maxSpeed=1;this.stats={cpuDie:TAMB,gpuDies:B.gpus.map(()=>TAMB),intakeM3h:pw.intakeM3h,maxT:TAMB,exhaustT:TAMB};
+    this.maxSpeed=1;
+    this.thrC=1;this.thrG=B.gpus.map(()=>1);
+    this.stats={cpuDie:TAMB,gpuDies:B.gpus.map(()=>TAMB),intakeM3h:pw.intakeM3h,maxT:TAMB,meanAir:TAMB,exhaustT:TAMB,thrC:1,thrG:B.gpus.map(()=>1)};
+    this._updateRth();
+    this._updateW();
     this._mark();
   }
   idx(x,y,z){return x+this.nx*(y+this.ny*z);}
+  // ── эффективные тепловые сопротивления кристалл→среда ──
+  _updateRth(){
+    const B=this.B,pw=this.pw,rpm=Math.max(0.15,pw.rpm);
+    const cooler=B.cooler;
+    const airRth=cooler?(cooler.type==='air'?30:26)/cooler.capW:0.9;
+    this.cpuRth=cooler?fin(airRth*Math.min(2.2,0.4+0.6*Math.pow(rpm,-0.65)),0.5):1.2;
+    this.gpuRth=B.gpus.map(g=>{
+      let r=cooler?.gpuCooled?0.045:0.10*Math.sqrt(350/g.tdp);
+      if(!cooler?.gpuCooled&&g.slots<=2&&g.noiseMax>50)r*=1.2;
+      if(!cooler?.gpuCooled&&g.passive)r*=1.6/Math.max(0.5,B.case.airflow*rpm*1.6);
+      return fin(r,0.08);});
+    this.isAio=cooler?.type==='aio';
+  }
+  // ── эффективные мощности (с учётом троттлинга) ──
+  _updateW(){
+    const pw=this.pw,B=this.B;
+    this.WcpuEff=pw.cpuW*this.thrC;
+    this.WgpuEff=pw.gpuEach.map((w,i)=>w*this.thrG[i]);
+    this.WradEff=this.isAio?(this.WcpuEff+(B.cooler.gpuCooled?this.WgpuEff.reduce((a,b)=>a+b,0):0)):0;
+    this.WpsuEff=Math.max(0,pw.wall-pw.dc);
+    this.WmbEff=pw.mbW+pw.ssdW;      // плата + накопители
+    this.WramEff=pw.ramW;
+  }
+  // ── разметка твёрдых тел и построение нагревателей ──
+  _eachBoxCell(b,cb){if(!b)return;const {nx,ny,nz,I}=this;
+    const x0=Math.max(0,Math.floor((b.x0-I.x0)/this.hx)),x1=Math.min(nx-1,Math.ceil((b.x1-I.x0)/this.hx)-1);
+    const y0=Math.max(0,Math.floor((b.y0-I.y0)/this.hy)),y1=Math.min(ny-1,Math.ceil((b.y1-I.y0)/this.hy)-1);
+    const z0=Math.max(0,Math.floor((b.z0-I.z0)/this.hz)),z1=Math.min(nz-1,Math.ceil((b.z1-I.z0)/this.hz)-1);
+    for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)cb(this.idx(x,y,z));}
   _mark(){
-    const {nx,ny,nz,I}=this,L=this.L,B=this.B;
-    const markBox=(b,val)=>{if(!b)return;
-      const x0=Math.max(0,Math.floor((b.x0-I.x0)/this.hx)),x1=Math.min(nx-1,Math.ceil((b.x1-I.x0)/this.hx)-1);
-      const y0=Math.max(0,Math.floor((b.y0-I.y0)/this.hy)),y1=Math.min(ny-1,Math.ceil((b.y1-I.y0)/this.hy)-1);
-      const z0=Math.max(0,Math.floor((b.z0-I.z0)/this.hz)),z1=Math.min(nz-1,Math.ceil((b.z1-I.z0)/this.hz)-1);
-      for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=this.idx(x,y,z);this.solid[i]=1;this.srcT[i]=val;}};
-    this.gpuCells=[];
-    const gpuSurf=TAMB+18;
-    L.gpus.forEach((g,gi)=>{markBox(g.b,gpuSurf);g.cells=[];for(let i=0;i<this.N;i++)if(this.solid[i]&&this._inBox(i,g.b)){g.cells.push(i);}this.gpuCells.push(g);});
-    L.coolerBoxes.forEach(b=>markBox(b,TAMB+14));
-    if(B.cooler?.type==='aio')markBox({x0:L.cpu.x-0.05,y0:L.cpu.y-0.035,z0:L.cpu.z-0.035,x1:L.cpu.x,y1:L.cpu.y+0.035,z1:L.cpu.z+0.035},TAMB+12);
-    if(L.radBox){this.radCells=[];markBox(L.radBox,TAMB+8);for(let i=0;i<this.N;i++)if(this._inBox(i,L.radBox))this.radCells.push(i);}
-    if(L.psu)markBox(L.psu,TAMB+10);
-    const tx=nx-1;for(let z=0;z<nz;z++)for(let y=0;y<ny;y++){const wy=I.y0+y*this.hy,wz=I.z0+z*this.hz;
-      if(wy>L.mb.y0&&wz>L.mb.z0&&wz<L.mb.z0+L.mb.w){const i=this.idx(tx,y,z);this.solid[i]=1;this.srcT[i]=TAMB+9;}}
-    this._sources();
+    const L=this.L,B=this.B;
+    this.heaters=[];
+    const add=(tag,box,Rbase,Wfn)=>{if(!box)return;const h={tag,box,Rbase,Wfn,cells:[],surf:TAMB,air:TAMB,vel:0.2};
+      this._eachBoxCell(box,i=>{this.solid[i]=1;h.cells.push(i);});this.heaters.push(h);};
+    // GPU
+    L.gpus.forEach((g,gi)=>add('gpu'+gi,g.b,0.09,()=>this.WgpuEff[gi]));
+    // воздушный кулер CPU
+    if(B.cooler?.type==='air')L.coolerBoxes.forEach(b=>add('cpuAir',b,this.cpuRth*0.5,()=>this.WcpuEff));
+    // помпа и радиатор СЖО
+    if(this.isAio){
+      const pumpBox={x0:L.cpu.x-0.05,y0:L.cpu.y-0.035,z0:L.cpu.z-0.035,x1:L.cpu.x,y1:L.cpu.y+0.035,z1:L.cpu.z+0.035};
+      add('cpuPump',pumpBox,0.10,()=>Math.min(this.WcpuEff,12));
+      add('rad',L.radBox,0.045,()=>this.WradEff);
+    }
+    // блок питания
+    if(L.psu)add('psu',L.psu,0.18,()=>this.WpsuEff);
+    // плата (несёт также тепло цепей питания и накопителей)
+    const mb=L.mb;const plate={x0:L.trayX-0.006,y0:mb.y0,z0:mb.z0,x1:L.trayX,y1:mb.y0+mb.h,z1:mb.z0+mb.w};
+    add('mb',plate,0.25,()=>this.WmbEff);
+    // память (обобщающий объём над слотами)
+    if(L.ramSticks.length){
+      let y0=1e9,y1=-1e9,z0=1e9,z1=-1e9,x0=1e9,x1=-1e9;
+      for(const s of L.ramSticks){x0=Math.min(x0,s.x-s.h);x1=Math.max(x1,s.x);
+        y0=Math.min(y0,s.y);y1=Math.max(y1,s.y+0.133);z0=Math.min(z0,s.z);z1=Math.max(z1,s.z+0.006);}
+      add('ram',{x0,y0,z0,x1,y1,z1},0.20,()=>this.WramEff);
+    }
   }
-  _inBox(i,b){const {nx,ny,I}=this;const x=i%nx,y=Math.floor(i/nx)%ny,z=Math.floor(i/(nx*ny));
-    const wx=I.x0+(x+0.5)*this.hx,wy=I.y0+(y+0.5)*this.hy,wz=I.z0+(z+0.5)*this.hz;
-    return wx>=b.x0&&wx<=b.x1&&wy>=b.y0&&wy<=b.y1&&wz>=b.z0&&wz<=b.z1;}
-  _sources(){
-    const B=this.B,pw=this.pw,st=this.stats;
-    const rpm=Math.max(0.15,pw.rpm);
-    const airRth=cooler=>{const base=cooler.type==='air'?30/cooler.capW:26/cooler.capW;return base*Math.min(2.2,0.4+0.6*Math.pow(rpm,-0.65));};
-    this.cpuRth=B.cooler?fin(airRth(B.cooler),0.5):1.2;
-    this.gpuRth=B.gpus.map(g=>{let r=0.10*Math.sqrt(350/g.tdp);if(g.slots<=2&&g.noiseMax>50)r*=1.2;if(g.passive)r*=1.6/Math.max(0.5,B.case.airflow*rpm*1.6);if(B.cooler?.gpuCooled)r=0.045;return fin(r,0.1);});
-    st.cpuDie=fin(TAMB+8+pw.cpuW*this.cpuRth,TAMB);
-    st.gpuDies=B.gpus.map((g,i)=>fin(TAMB+8+pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,pw.gpuRpm)),TAMB));
-    this.gpuSurf=st.gpuDies.map(t=>Math.max(TAMB+4,t-14));
-    const radW=(B.cooler?.type==='aio'?pw.cpuW+(B.cooler.gpuCooled?pw.gpuW:0):0);
-    const flow=Math.max(0.008,pw.intakeM3h/3600);
-    this.radDT=fin(Math.min(20,radW/(flow*1.2*1005)),0);
+  // ── локальный воздух вокруг нагревателя ──
+  _localAir(b){if(!b)return [this.stats.meanAir||TAMB,0.2];
+    const {nx,ny,nz,I}=this;let t=0,v=0,c=0;
+    const x0=Math.max(0,Math.floor((b.x0-I.x0)/this.hx)-1),x1=Math.min(nx-1,Math.ceil((b.x1-I.x0)/this.hx));
+    const y0=Math.max(0,Math.floor((b.y0-I.y0)/this.hy)-1),y1=Math.min(ny-1,Math.ceil((b.y1-I.y0)/this.hy));
+    const z0=Math.max(0,Math.floor((b.z0-I.z0)/this.hz)-1),z1=Math.min(nz-1,Math.ceil((b.z1-I.z0)/this.hz));
+    for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+      const i=this.idx(x,y,z);if(this.solid[i])continue;
+      t+=this.T[i];v+=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);c++;}
+    if(!c)return [this.stats.meanAir||TAMB,0.2];
+    return [t/c,v/c];}
+  _heater(tag){return this.heaters.find(h=>h.tag===tag);}
+  // ── температуры поверхностей нагревателей ──
+  _applyHeaters(){
+    for(const h of this.heaters){
+      const [ta,va]=this._localAir(h.box);
+      h.air=ta;h.vel=va;
+      const af=clamp(va/2.0,0.12,1);
+      const R=h.Rbase/(0.35+0.65*af);
+      h.surf=fin(ta+h.W()*R,TAMB);
+      for(const i of h.cells)this.srcT[i]=h.surf;
+    }
   }
+  // ── кристаллы и троттлинг ──
+  _updateDies(){
+    const st=this.stats;
+    const meanAir=st.meanAir||TAMB;
+    let airC=meanAir;
+    const hAir=this._heater('cpuAir'),hPump=this._heater('cpuPump'),hRad=this._heater('rad');
+    if(this.isAio)airC=hPump?hPump.air:meanAir; else if(hAir)airC=hAir.air;
+    st.cpuDie=clamp(fin(airC+this.WcpuEff*this.cpuRth,TAMB),TAMB,125);
+    this.thrC=st.cpuDie>95?clamp(1-(st.cpuDie-95)/25,0.45,1):1;
+    const radAir=hRad?hRad.air:meanAir;
+    st.gpuDies=this.B.gpus.map((g,i)=>{
+      const hg=this._heater('gpu'+i);const air=this.isAio&&this.B.cooler.gpuCooled?radAir:(hg?hg.air:meanAir);
+      return clamp(fin(air+this.WgpuEff[i]*this.gpuRth[i],TAMB),TAMB,120);});
+    st.thrC=this.thrC;
+    st.thrG=st.gpuDies.map(t=>t>83?clamp(1-(t-83)/25,0.45,1):1);
+    this.thrG=st.thrG;
+  }
+  // ── струи вентиляторов ──
   _jets(){
     const {nx,ny,nz,I}=this,L=this.L,pw=this.pw;
-    this.jetCells=[];
     for(const mm of L.mounts){
       const active=(mm.count>0&&(mm.fan||mm.rad));if(!active)continue;
       const flow=(mm.rad? pw.rpm*0.028*(mm.rad.len*2.2) : mm.fan.cfm*0.000472*mm.count*pw.rpm)*(this.B.case.airflow)*(mm.rad?0.55:1);
       const area=Math.max(0.005,mm.w*mm.h);const spd=Math.min(4,flow/area);
       const inT=mm.m.dir==='in'?(mm.rad?TAMB+this.radDT:TAMB):null;
-      const face=mm.m.face;
-      const cells=this._faceCells(face,mm);
+      const cells=this._faceCells(mm.m.face,mm);
       for(const i of cells){
         this.vx[i]=mm.fd[0]*spd;this.vy[i]=mm.fd[1]*spd;this.vz[i]=mm.fd[2]*spd;
         if(inT!==null&&mm.m.dir==='in')this.T[i]=inT;
         const f=mm.fan||{mmH2O:2.2};this.ps[i]=(mm.m.dir==='in'?1:-1)*f.mmH2O*9.81*pw.rpm*pw.rpm*(mm.rad?0.5:1);
-        this.jetCells.push(i);
       }
     }
   }
@@ -94,9 +161,9 @@ export class ThermalSim{
     }
     return out;
   }
-  async solve(){
-    const {nx,ny,nz,N}=this,nxy=nx*ny;
-    const tick=()=>new Promise(r=>setTimeout(r,0));
+  // ── поле скорости ──
+  async _solveVelocity(){
+    const {nx,ny,nz,N}=this,nxy=nx*ny;const tick=()=>new Promise(r=>setTimeout(r,0));
     for(let it=0;it<22;it++){
       if(this.cancelled)return;
       this._jets();
@@ -130,11 +197,14 @@ export class ThermalSim{
       if(it%4===3)await tick();
     }
     this.maxSpeed=0.2;
-    for(let i=0;i<N;i++){const s=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);if(s>this.maxSpeed)this.maxSpeed=s;}
+    for(let i=0;i<this.N;i++){const s=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);if(s>this.maxSpeed)this.maxSpeed=s;}
+  }
+  // ── поле температуры (монотонная выпуклая комбинация) ──
+  async _solveHeat(iters){
+    const {nx,ny,nz,N}=this,nxy=nx*ny;const tick=()=>new Promise(r=>setTimeout(r,0));
     const D=0.10;
-    for(let it=0;it<64;it++){
+    for(let it=0;it<iters;it++){
       if(this.cancelled)return;
-      if(it===30)this._sources();
       const T=this.T,Tn=new Float32Array(T);
       for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
         const i=x+nx*(y+ny*z);
@@ -152,18 +222,40 @@ export class ThermalSim{
         Tn[i]=t+k*(num-den*t);
       }
       this.T.set(Tn);
-      this.gpuCells.forEach((g,gi)=>{const st=this.gpuSurf[gi];for(const i of g.cells)this.T[i]=st;});
-      if(this.radCells)for(const i of this.radCells)this.T[i]=TAMB+this.radDT*0.8+3;
-      for(let z=0;z<nz;z++)for(let y=0;y<ny;y++){const i=this.idx(this.nx-1,y,z);if(this.solid[i])this.T[i]=TAMB+9;}
       this._jets();
       if(it%8===7)await tick();
     }
-    const near=(wx,wy,wz)=>this.sampleAll(wx,wy,wz).t;
+  }
+  _meanAir(){let s=0,c=0;for(let i=0;i<this.N;i++)if(!this.solid[i]){s+=this.T[i];c++;}
+    return c?s/c:TAMB;}
+  _finalize(){
     const st=this.stats;
-    st.cpuDie=fin(Math.min(115,near(this.L.cpu.x-0.07,this.L.cpu.y,this.L.cpu.z)+this.pw.cpuW*this.cpuRth),TAMB+10);
-    st.gpuDies=this.B.gpus.map((g,i)=>{const b=this.L.gpus[i].b;return fin(Math.min(110,near((b.x0+b.x1)/2,b.y0-0.02,(b.z0+b.z1)/2)+this.pw.gpuEach[i]*this.gpuRth[i]*(0.55+0.45/Math.max(0.3,this.pw.gpuRpm))),TAMB+10);});
-    let mx=TAMB;for(let i=0;i<N;i++)if(!this.solid[i]&&this.T[i]>mx)mx=this.T[i];
-    st.maxT=fin(mx,TAMB);st.exhaustT=fin(near(this.L.I.x0+this.L.I.W*0.5,this.L.yTop-0.04,this.L.I.z0+0.06),TAMB);
+    let mx=TAMB;for(let i=0;i<this.N;i++)if(!this.solid[i]&&this.T[i]>mx)mx=this.T[i];
+    st.maxT=fin(mx,TAMB);
+    st.meanAir=fin(this._meanAir(),TAMB);
+    const near=(wx,wy,wz)=>this.sampleAll(wx,wy,wz).t;
+    st.exhaustT=fin(near(this.I.x0+this.I.W*0.5,this.L.yTop-0.04,this.I.z0+0.06),st.meanAir);
+    // нагрев воздуха, проходящего через радиатор СЖО (для отображения притока)
+    const rad=this._heater('rad');
+    const flow=Math.max(0.008,this.pw.intakeM3h/3600);
+    this.radDT=fin(Math.min(24,this.WradEff/(flow*1.2*1005)),0);
+    if(rad)rad.surf=fin(rad.air+this.radDT*0.55+this.WradEff*0.02,TAMB);
+  }
+  async solve(){
+    this.radDT=0;
+    await this._solveVelocity();
+    this.thrC=1;this.thrG=this.B.gpus.map(()=>1);
+    this._updateW();
+    this._applyHeaters();
+    await this._solveHeat(56);
+    this.stats.meanAir=this._meanAir();
+    this._updateDies();
+    this._updateW();
+    this._applyHeaters();
+    await this._solveHeat(40);
+    this.stats.meanAir=this._meanAir();
+    this._updateDies();
+    this._finalize();
     this.done=true;
   }
   sampleAll(wx,wy,wz){
