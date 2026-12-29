@@ -2,7 +2,7 @@
 // Copyright (C) 2026 snowfire-gtc — RIG//LAB
 // CFD корпуса + теплообменники GPU: пористые рёбристые каналы, P-Q вентиляторов,
 // тепловые трубки с капиллярным лимитом, выдув турбины через щели задней планки.
-import { gpuCooling,operatingPoint,gpuThermal,systemDp,AIR } from './gpucooling.js';
+import { gpuCooling,operatingPoint,gpuThermal,AIR } from './gpucooling.js';
 const TAMB=24, fin=(v,f)=>Number.isFinite(v)?v:f, cl=(v,a,b)=>Math.max(a,Math.min(b,v));
 const MMH2O=9.80665;
 export function cmap(t){t=cl(fin(t,0),0,1);
@@ -36,7 +36,6 @@ export class ThermalSim{
     this.hx=I.W/this.nx;this.hy=I.H/this.ny;this.hz=I.D/this.nz;
     this.maxSpeed=1;this.thrC=1;this.thrG=B.gpus.map(()=>1);
     this.resistance=L.mounts.map(m=>({id:m.m.id,res:mountResistance(m,B),ff:flowFactor(m,B,m.fan)}));
-    // модель охлаждения каждой карты
     this.gc=B.gpus.map(g=>gpuCooling(g,B.case.airflow));
     this.gs=B.gpus.map((g,i)=>({g,gc:this.gc[i],rpm:cl(pw.gpuRpm,.25,1),op:null,th:null,
       intake:TAMB,caseV:.3,finT:TAMB,die:TAMB,exhaust:TAMB,dir:[0,1,0],cells:[],bracket:[]}));
@@ -70,7 +69,7 @@ export class ThermalSim{
       s.dir=s.gc.blower?[0,0,-1]:s.gc.passive?[0,0,-1]:[0,1,0];
       this._eachBoxCell(b,(idx,x,y,z)=>{this.porous[idx]=1;s.cells.push(idx);
         if(s.gc.blower&&z===0)s.bracket.push(idx);});
-      if(s.gc.blower&&!s.bracket.length){ // планка не попала на границу — берём задний слой карты
+      if(s.gc.blower&&!s.bracket.length){
         let zmin=1e9;this._eachBoxCell(b,(idx,x,y,z)=>{zmin=Math.min(zmin,z);});
         this._eachBoxCell(b,(idx,x,y,z)=>{if(z===zmin)s.bracket.push(idx);});}
     });
@@ -91,7 +90,6 @@ export class ThermalSim{
     for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=this.idx(x,y,z);
       if(this.fixed[i])continue;t+=this.T[i];v+=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);c++;}
     return c?[t/c,v/c]:[this.stats.meanAir||TAMB,.2];}
-  // воздух на входе в карту: снизу для осевых, спереди/сбоку для турбины и пассива
   _gpuIntake(i){
     const s=this.gs[i],b=this.L.gpus[i].b,{nx,ny,nz,I}=this;
     let t=0,v=0,c=0;
@@ -112,7 +110,6 @@ export class ThermalSim{
       const R=h.R/(.35+.65*cl(va/2,.12,1));h.surf=fin(ta+h.W()*R,TAMB);
       for(const i of h.cells)this.srcT[i]=h.surf;}
   }
-  // GPU: рабочая точка вентилятора → сопротивление рёбер/планки → трубки → кристалл
   _updateGPUs(){
     const pw=this.pw;let exhaustM3h=0,recirc=0;
     this.gs.forEach((s,i)=>{
@@ -123,10 +120,8 @@ export class ThermalSim{
       const W=this.WgpuEff[i];
       s.th=gpuThermal(s.gc,s.op,W,ta);
       s.die=s.th.die;s.finT=s.th.finT;s.exhaust=s.th.exhaustT;
-      // терморегуляция вентилятора карты: базовые обороты + реакция на перегрев
       s.rpm=cl(pw.gpuRpm+Math.max(0,(s.die-68)/45),.22,1);
       if(s.gc.blower)exhaustM3h+=s.op.Q*3600;
-      // рециркуляция: насколько вход карты горячее притока
       recirc=Math.max(recirc,ta-TAMB);
       for(const k of s.cells)this.srcT[k]=s.finT;
     });
@@ -149,7 +144,6 @@ export class ThermalSim{
   }
   _jets(){
     const L=this.L,pw=this.pw,B=this.B;
-    // корпусные вентиляторы: P-Q с учётом фильтра/радиатора
     for(const mm of L.mounts){
       if(!(mm.count>0&&(mm.fan||mm.rad)))continue;
       const ff=flowFactor(mm,B,mm.fan);
@@ -162,7 +156,6 @@ export class ThermalSim{
         const f=mm.fan||{mmH2O:2.2};
         this.ps[i]=(mm.m.dir==='in'?1:-1)*f.mmH2O*MMH2O*pw.rpm*pw.rpm*ff;
       }}
-    // вентиляторы GPU: прокачка через ребристый пакет (пористые ячейки)
     for(const s of this.gs){
       const op=s.op;if(!op)continue;
       const v=cl(op.v,.05,12);
@@ -171,7 +164,6 @@ export class ThermalSim{
         this.T[i]=s.finT;
         this.ps[i]=s.gc.blower?-op.dpPa*.5:op.dpPa*.25;
       }
-      // турбина: выдув через щели задней планки — горячий воздух покидает корпус
       if(s.gc.blower&&s.bracket.length){
         const ve=cl(op.Q/Math.max(1e-6,s.gc.slotArea),.2,18);
         for(const i of s.bracket){this.vx[i]=0;this.vy[i]=0;this.vz[i]=-ve;this.T[i]=s.exhaust;
@@ -225,11 +217,11 @@ export class ThermalSim{
       for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
         const i=x+nx*(y+ny*z);
         if(this.solid[i]){Tn[i]=this.srcT[i];continue;}
-        if(this.porous[i]){Tn[i]=this.srcT[i];continue;}   // рёбра: температура поверхности, поток несёт тепло дальше
+        if(this.porous[i]){Tn[i]=this.srcT[i];continue;}
         const t=T[i];let num=0,den=0;
         const add=(w,tj)=>{num+=w*tj;den+=w;};
         const nb=(j,has)=>add(D,has?(this.solid[j]?this.srcT[j]:T[j]):(this.L.bench?TAMB:t));
-        const adv=(jm,jp,v,h)=>{if(v>.005&&jm>=0)add(Math.min(.24,v*.045/h),this.solid[j]?this.srcT[j]:T[jm]);
+        const adv=(jm,jp,v,h)=>{if(v>.005&&jm>=0)add(Math.min(.24,v*.045/h),this.solid[jm]?this.srcT[jm]:T[jm]);
           else if(v<-.005&&jp>=0)add(Math.min(.24,-v*.045/h),this.solid[jp]?this.srcT[jp]:T[jp]);};
         const xm=x>0?i-1:-1,xp=x<nx-1?i+1:-1,ym=y>0?i-nx:-1,yp=y<ny-1?i+nx:-1,zm=z>0?i-nxy:-1,zp=z<nz-1?i+nxy:-1;
         nb(xm,x>0);nb(xp,x<nx-1);nb(ym,y>0);nb(yp,y<ny-1);nb(zm,z>0);nb(zp,z<nz-1);
@@ -248,7 +240,6 @@ export class ThermalSim{
     const rad=this._heater('rad'),flow=Math.max(.008,this.pw.intakeM3h/3600);
     this.radDT=fin(Math.min(24,this.WradEff/(flow*AIR.cp*AIR.rho)),0);
     if(rad)rad.surf=fin(rad.air+this.radDT*.55+this.WradEff*.02,TAMB);
-    // баланс: сколько тепла GPU реально покидает корпус через планку
     st.gpuHeatOutW=this.gs.reduce((a,s,i)=>a+(s.gc.blower?this.WgpuEff[i]*.88:0),0);
     st.gpuHeatInW=this.gs.reduce((a,s,i)=>a+this.WgpuEff[i]-(s.gc.blower?this.WgpuEff[i]*.88:0),0);
   }
