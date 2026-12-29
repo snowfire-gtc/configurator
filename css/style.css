@@ -9,6 +9,9 @@
   --fD:'Unbounded',system-ui,sans-serif; --fB:'Inter',system-ui,sans-serif; --fM:'JetBrains Mono',ui-monospace,monospace;
   --top:58px; --r:14px;
 }
+/* [hidden] обязан перекрывать переопределения display (.modal, .sim-status и т.д.),
+   иначе окна видны при запуске и не закрываются */
+[hidden]{display:none !important}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:var(--bg);color:var(--tx);font:14px/1.45 var(--fB);overflow:hidden;-webkit-font-smoothing:antialiased}
