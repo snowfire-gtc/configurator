@@ -368,14 +368,38 @@ function renderAnalysis(){
   if(perf.throttle.gpu<.99)thr.push(`GPU −${Math.round((1-perf.throttle.gpu)*100)}%`);
   $('#throttleNote').innerHTML=thr.length?`<div class="thr">🔥 Троттлинг: ${thr.join(' · ')}</div>`:'';
   $('#gpuContrib').innerHTML=perf.contrib.map(c=>`<div><span>${esc(c.name)}</span><span>${fmtN(c.fp32,1)} / ${fmtN(c.fp64,2)} / ${fmtN(c.rt,1)}</span></div>`).join('');
-  const n=pw.noise,res=sim?.resistance||[];
+  const n=pw.noise,res=sim?.resistance||[],gs=sim?.stats?.gpu||[];
+  const kindLabel={big:'осевой 3×',mid:'осевой 2×',small:'осевой 2×',blower:'турбина',passive:'пассив'};
+  const gpuBlocks=gs.map((g,i)=>{
+    const dry=g.dryout>1.02?`<span class="tag bad">dryout ×${g.dryout.toFixed(2)}</span>`:'';
+    const pipe=`<span class="tag ${g.pipeLoad>1?'bad':g.pipeLoad>.85?'hot':'ok'}">трубки ${Math.round(g.pipeLoad*100)}% Qmax</span>`;
+    const slot=g.blower?`<span class="tag hot">щели ${g.slotAreaCM2.toFixed(1)} см² · ${g.dpSlotMM.toFixed(1)} ммH₂O</span>`:'';
+    return `<div class="gpu-cool">
+      <div class="gc-head"><b>${esc(g.name)}</b><span class="tag cy">${kindLabel[g.kind]||g.kind}</span>
+        <span class="tag">${Math.round(g.rpm*100)}% об.</span>${pipe}${dry}</div>
+      <div class="gc-grid">
+        <div><b>${fmtN(g.die,0)}°</b><i>кристалл</i></div>
+        <div><b>${fmtN(g.fin,0)}°</b><i>рёбра</i></div>
+        <div><b>${fmtN(g.intake,0)}°</b><i>вход</i></div>
+        <div><b>${fmtN(g.exhaust,0)}°</b><i>выход</i></div>
+        <div><b>${fmtN(g.cfm,0)}</b><i>CFM</i></div>
+        <div><b>${g.dpMM.toFixed(1)}</b><i>ммH₂O</i></div>
+      </div>
+      <div class="gc-line">Рёбра: ${g.nFins} шт · зазор ${g.gapMM.toFixed(2)} мм · Re ${fmtN(g.Re,0)} · h ${fmtN(g.h,0)} Вт/м²K · η ${g.eta.toFixed(2)} · A ${g.Aeff.toFixed(2)} м²</div>
+      <div class="gc-line">Rth кристалл→воздух ${g.Rth.toFixed(3)} °C/Вт · Δp рёбер ${g.dpFinMM.toFixed(1)} ммH₂O ${slot}</div>
+    </div>`;}).join('');
+  const balance=sim?.stats?`<div class="en-line"><span>GPU: тепло в корпус / наружу</span><b>${fmtN(sim.stats.gpuHeatInW||0)} / ${fmtN(sim.stats.gpuHeatOutW||0)} Вт</b></div>
+    <div class="en-line"><span>Выдув турбин через планку</span><b>${fmtN(sim.stats.gpuExhaustM3h||0)} м³/ч</b></div>
+    <div class="en-line"><span>Рециркуляция на входе GPU</span><b>+${fmtN(sim.stats.recirc||0,1)} °C</b></div>`:'';
   $('#energyBox').innerHTML=`<div class="en-grid">
     <div class="en-big w"><b>${fmtN(pw.wall)} Вт</b><i>из розетки · КПД ${Math.round(pw.eff*100)}%</i></div>
     <div class="en-big n"><b>${fmtN(n.total,1)} дБА</b><i class="noise-desc">${n.desc}</i></div></div>
     <div class="en-line"><span>CPU / GPU</span><b>${fmtN(pw.cpuW)} / ${fmtN(pw.gpuW)} Вт</b></div>
-    <div class="en-line"><span>Приток (с сопротивлением)</span><b>${fmtN(pw.intakeM3h)} м³/ч</b></div>
+    <div class="en-line"><span>Приток корпусных (P-Q)</span><b>${fmtN(pw.intakeM3h)} м³/ч</b></div>
     ${res.map(r=>`<div class="en-line"><span>${r.id}: сопротивление</span><b>${r.res.toFixed(2)} ммH₂O · поток ${Math.round(r.ff*100)}%</b></div>`).join('')}
-    <div class="en-line"><span>Электричество</span><b>${fmtN(pw.rubPerHour,1)} ₽/час</b></div>`;
+    ${balance}
+    <div class="en-line"><span>Электричество</span><b>${fmtN(pw.rubPerHour,1)} ₽/час</b></div>
+    ${gpuBlocks}`;
   $('#compatList').innerHTML=compat.length?compat.map(i=>`<div class="issue ${i.sev}"><span class="ii">${i.sev==='err'?'⛔':i.sev==='warn'?'⚠️':'ℹ️'}</span><span>${esc(i.msg)}</span></div>`).join(''):'<div class="allok">✓ Всё совместимо</div>';
   renderPorts();renderMemory();renderHudTemps();
   $('#btnSubmit2').disabled=!cur.scores.eligible;
