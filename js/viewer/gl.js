@@ -349,6 +349,8 @@ export class Engine{
     gl.uniform3fv(U.uSky,o.sky);gl.uniform3fv(U.uGnd,o.gnd);gl.uniform3fv(U.uFogCol,o.fog);gl.uniform1f(U.uFogD,o.fogD);
     gl.uniform3fv(U.uL0P,o.l0p);gl.uniform3fv(U.uL0C,o.l0c);gl.uniform3fv(U.uL1P,o.l1p);gl.uniform3fv(U.uL1C,o.l1c);
     gl.uniform3fv(U.uL2P,o.l2p);gl.uniform3fv(U.uL2C,o.l2c);gl.uniform1i(U.uTex,0);gl.activeTexture(gl.TEXTURE0);
+    // гарантированно отвязываем текстуру текущего FBO от единицы 0 (иначе feedback loop)
+    gl.bindTexture(gl.TEXTURE_2D,this.black.t);
     const drawNode=(n,wire)=>{
       const m=n.mesh,mt=n.mat;
       if(wire&&!m.lineIbo)this.wire(m);
@@ -361,7 +363,7 @@ export class Engine{
       gl.uniform1f(U.uUnlit,(mt.unlit||wire)?1:0);gl.uniform1f(U.uDouble,mt.double?1:0);
       gl.uniform1f(U.uAlphaTest,mt.alphaTest||0);
       if(mt.tex&&!wire){gl.bindTexture(gl.TEXTURE_2D,mt.tex.t);gl.uniform1f(U.uUseTex,1);}
-      else gl.uniform1f(U.uUseTex,0);
+      else{gl.bindTexture(gl.TEXTURE_2D,this.black.t);gl.uniform1f(U.uUseTex,0);}
       gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
       gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,32,0);
       gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,32,12);
@@ -405,7 +407,8 @@ export class Engine{
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,bloomTex.t);gl.uniform1i(this.pcomp.u.uBloom,1);
     gl.uniform1f(this.pcomp.u.uBloomStr,o.bloom?0.55:0);gl.uniform1f(this.pcomp.u.uExposure,o.exposure||1.12);
     gl.uniform1f(this.pcomp.u.uTime,o.time||0);
-    gl.drawArrays(gl.TRIANGLES,0,6);gl.activeTexture(gl.TEXTURE0);
+    gl.drawArrays(gl.TRIANGLES,0,6);
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.black.t);
   }
   dispose(){const gl=this.gl;
     for(const m of [...this.meshes])this.delMesh(m);

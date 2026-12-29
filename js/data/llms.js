@@ -12,9 +12,6 @@ L('r1671','DeepSeek-R1 671B','MoE·MLA',671,37,61,7168,128,128,.08,131072,false,
 export const REQUIRED_IDS=['ds1412','qwen38','qwen435'];
 export const QUANTS={q4:{bpp:.58,label:'Q4'},q8:{bpp:1.05,label:'Q8'},fp16:{bpp:2,label:'FP16'}};
 
-/* ── Форматы моделей ── */
-// Эффективность: множитель к "сырой" полосе памяти для скорости генерации токенов.
-// cuda: NVIDIA, rocm: AMD, metal: Apple Silicon, cpu: универсальный CPU-бэкенд (llama.cpp / MLX).
 export const FORMATS={
   gguf: {label:'GGUF',desc:'Универсальный квант llama.cpp/MLX. Работает везде: CUDA, ROCm, Metal, CPU.',backends:['cuda','rocm','metal','cpu'],eff:{cuda:0.92,rocm:0.82,metal:0.88,cpu:1.0},prefillMul:1.0},
   exl2: {label:'EXL2',desc:'ExLlamaV2: бит-per-weight квант, лучший на NVIDIA. Не работает на Mac/AMD.',backends:['cuda'],eff:{cuda:1.18,rocm:0,metal:0,cpu:0},prefillMul:1.1},
@@ -23,7 +20,6 @@ export const FORMATS={
   fp16: {label:'FP16/BF16',desc:'Полная точность — максимум VRAM, максимум качества. Для H100/A100.',backends:['cuda','rocm','metal','cpu'],eff:{cuda:0.7,rocm:0.65,metal:0.55,cpu:0.3},prefillMul:0.9},
 };
 
-/* ── Платформы исполнения (определяются железом) ── */
 export const BACKENDS={
   cuda: {label:'CUDA (NVIDIA)',color:'#76b900'},
   rocm: {label:'ROCm (AMD)',color:'#ff4444'},
@@ -31,13 +27,6 @@ export const BACKENDS={
   cpu:  {label:'CPU (llama.cpp/MLX)',color:'#8b5cf6'},
 };
 
-/* ── Десктопные LLM-клиенты ──
-   backends — список поддерживаемых платформ, в порядке предпочтения.
-   quantPref — предпочитаемые кванты; offloadStyle — как клиент стримит VRAM↔RAM.
-   minRamGB — минимум системной RAM для самого приложения + offload-буфера.
-   unifiedOK — умеет ли использовать unified memory (Apple Silicon) как VRAM.
-   specDec — поддержка speculative decoding (ускоряет генерацию через draft-модель).
-*/
 export const CLIENTS=[
   {id:'strata',name:'Strata',desc:'Премиум-клиент для Apple Silicon: Metal-ускорение, ANE, unified memory.',
    platforms:['mac'],backends:['metal'],formats:['gguf','fp16'],quantPref:['q4','q8'],offloadStyle:'unified',
@@ -47,6 +36,10 @@ export const CLIENTS=[
    platforms:['mac'],backends:['metal'],formats:['gguf'],quantPref:['q4','q5'],offloadStyle:'unified',
    minRamGB:8,unifiedOK:true,specDec:false,multiGpu:false,
    note:'Apple Neural Engine даёт +10–15% к генерации на M-серии по сравнению с чистым Metal.'},
+  {id:'basalt',name:'Basalt',desc:'Кроссплатформенный локальный клиент: Vulkan/CUDA/ROCm/Metal, GGUF/EXL2/AWQ, спекулятивное декодирование.',
+   platforms:['win','mac','linux'],backends:['cuda','rocm','metal','cpu'],formats:['gguf','exl2','awq'],quantPref:['q4','q5','q8'],offloadStyle:'auto',
+   minRamGB:8,unifiedOK:true,specDec:true,multiGpu:true,
+   note:'Vulkan-бэкенд выравнивает скорость на NVIDIA/AMD/Intel; хорош для мульти-GPU без NVLink.'},
   {id:'lmstudio',name:'LM Studio',desc:'Самый популярный GUI-клиент: CUDA/ROCm/Metal/llama.cpp, GGUF/EXL2/AWQ.',
    platforms:['win','mac','linux'],backends:['cuda','rocm','metal','cpu'],formats:['gguf','exl2','awq'],quantPref:['q4','q5','q8'],offloadStyle:'auto',
    minRamGB:8,unifiedOK:true,specDec:true,multiGpu:true,
@@ -82,7 +75,6 @@ export const CLIENTS=[
 ];
 export const clientById=id=>CLIENTS.find(c=>c.id===id);
 
-/* ── Apple Silicon — unified memory ── */
 export const APPLE_CHIPS=[
   {id:'m1max',name:'Apple M1 Max',year:2021,gpuCores:32,memBWs:400,maxMemGB:64,desc:'Первый унифицированный 10-ядерник: 400 ГБ/с на общей памяти.'},
   {id:'m2ultra',name:'Apple M2 Ultra',year:2023,gpuCores:76,memBWs:800,maxMemGB:192,desc:'UltraFusion склеивает 2 чипа: 76 GPU-ядер и 800 ГБ/с — 70B в unified.'},

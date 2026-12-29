@@ -33,7 +33,6 @@ export class ThermalSim{
     this._mark();
   }
   idx(x,y,z){return x+this.nx*(y+this.ny*z);}
-  // ── эффективные тепловые сопротивления кристалл→среда ──
   _updateRth(){
     const B=this.B,pw=this.pw,rpm=Math.max(0.15,pw.rpm);
     const cooler=B.cooler;
@@ -46,17 +45,15 @@ export class ThermalSim{
       return fin(r,0.08);});
     this.isAio=cooler?.type==='aio';
   }
-  // ── эффективные мощности (с учётом троттлинга) ──
   _updateW(){
     const pw=this.pw,B=this.B;
     this.WcpuEff=pw.cpuW*this.thrC;
     this.WgpuEff=pw.gpuEach.map((w,i)=>w*this.thrG[i]);
     this.WradEff=this.isAio?(this.WcpuEff+(B.cooler.gpuCooled?this.WgpuEff.reduce((a,b)=>a+b,0):0)):0;
     this.WpsuEff=Math.max(0,pw.wall-pw.dc);
-    this.WmbEff=pw.mbW+pw.ssdW;      // плата + накопители
+    this.WmbEff=pw.mbW+pw.ssdW;
     this.WramEff=pw.ramW;
   }
-  // ── разметка твёрдых тел и построение нагревателей ──
   _eachBoxCell(b,cb){if(!b)return;const {nx,ny,nz,I}=this;
     const x0=Math.max(0,Math.floor((b.x0-I.x0)/this.hx)),x1=Math.min(nx-1,Math.ceil((b.x1-I.x0)/this.hx)-1);
     const y0=Math.max(0,Math.floor((b.y0-I.y0)/this.hy)),y1=Math.min(ny-1,Math.ceil((b.y1-I.y0)/this.hy)-1);
@@ -65,24 +62,18 @@ export class ThermalSim{
   _mark(){
     const L=this.L,B=this.B;
     this.heaters=[];
-    const add=(tag,box,Rbase,Wfn)=>{if(!box)return;const h={tag,box,Rbase,Wfn,cells:[],surf:TAMB,air:TAMB,vel:0.2};
+    const add=(tag,box,Rbase,Wfn)=>{if(!box)return;const h={tag,box,Rbase,W:Wfn,cells:[],surf:TAMB,air:TAMB,vel:0.2};
       this._eachBoxCell(box,i=>{this.solid[i]=1;h.cells.push(i);});this.heaters.push(h);};
-    // GPU
     L.gpus.forEach((g,gi)=>add('gpu'+gi,g.b,0.09,()=>this.WgpuEff[gi]));
-    // воздушный кулер CPU
     if(B.cooler?.type==='air')L.coolerBoxes.forEach(b=>add('cpuAir',b,this.cpuRth*0.5,()=>this.WcpuEff));
-    // помпа и радиатор СЖО
     if(this.isAio){
       const pumpBox={x0:L.cpu.x-0.05,y0:L.cpu.y-0.035,z0:L.cpu.z-0.035,x1:L.cpu.x,y1:L.cpu.y+0.035,z1:L.cpu.z+0.035};
       add('cpuPump',pumpBox,0.10,()=>Math.min(this.WcpuEff,12));
       add('rad',L.radBox,0.045,()=>this.WradEff);
     }
-    // блок питания
     if(L.psu)add('psu',L.psu,0.18,()=>this.WpsuEff);
-    // плата (несёт также тепло цепей питания и накопителей)
     const mb=L.mb;const plate={x0:L.trayX-0.006,y0:mb.y0,z0:mb.z0,x1:L.trayX,y1:mb.y0+mb.h,z1:mb.z0+mb.w};
     add('mb',plate,0.25,()=>this.WmbEff);
-    // память (обобщающий объём над слотами)
     if(L.ramSticks.length){
       let y0=1e9,y1=-1e9,z0=1e9,z1=-1e9,x0=1e9,x1=-1e9;
       for(const s of L.ramSticks){x0=Math.min(x0,s.x-s.h);x1=Math.max(x1,s.x);
@@ -90,7 +81,6 @@ export class ThermalSim{
       add('ram',{x0,y0,z0,x1,y1,z1},0.20,()=>this.WramEff);
     }
   }
-  // ── локальный воздух вокруг нагревателя ──
   _localAir(b){if(!b)return [this.stats.meanAir||TAMB,0.2];
     const {nx,ny,nz,I}=this;let t=0,v=0,c=0;
     const x0=Math.max(0,Math.floor((b.x0-I.x0)/this.hx)-1),x1=Math.min(nx-1,Math.ceil((b.x1-I.x0)/this.hx));
@@ -102,7 +92,6 @@ export class ThermalSim{
     if(!c)return [this.stats.meanAir||TAMB,0.2];
     return [t/c,v/c];}
   _heater(tag){return this.heaters.find(h=>h.tag===tag);}
-  // ── температуры поверхностей нагревателей ──
   _applyHeaters(){
     for(const h of this.heaters){
       const [ta,va]=this._localAir(h.box);
@@ -113,7 +102,6 @@ export class ThermalSim{
       for(const i of h.cells)this.srcT[i]=h.surf;
     }
   }
-  // ── кристаллы и троттлинг ──
   _updateDies(){
     const st=this.stats;
     const meanAir=st.meanAir||TAMB;
@@ -130,7 +118,6 @@ export class ThermalSim{
     st.thrG=st.gpuDies.map(t=>t>83?clamp(1-(t-83)/25,0.45,1):1);
     this.thrG=st.thrG;
   }
-  // ── струи вентиляторов ──
   _jets(){
     const {nx,ny,nz,I}=this,L=this.L,pw=this.pw;
     for(const mm of L.mounts){
@@ -161,7 +148,6 @@ export class ThermalSim{
     }
     return out;
   }
-  // ── поле скорости ──
   async _solveVelocity(){
     const {nx,ny,nz,N}=this,nxy=nx*ny;const tick=()=>new Promise(r=>setTimeout(r,0));
     for(let it=0;it<22;it++){
@@ -199,7 +185,6 @@ export class ThermalSim{
     this.maxSpeed=0.2;
     for(let i=0;i<this.N;i++){const s=Math.hypot(this.vx[i],this.vy[i],this.vz[i]);if(s>this.maxSpeed)this.maxSpeed=s;}
   }
-  // ── поле температуры (монотонная выпуклая комбинация) ──
   async _solveHeat(iters){
     const {nx,ny,nz,N}=this,nxy=nx*ny;const tick=()=>new Promise(r=>setTimeout(r,0));
     const D=0.10;
@@ -235,7 +220,6 @@ export class ThermalSim{
     st.meanAir=fin(this._meanAir(),TAMB);
     const near=(wx,wy,wz)=>this.sampleAll(wx,wy,wz).t;
     st.exhaustT=fin(near(this.I.x0+this.I.W*0.5,this.L.yTop-0.04,this.I.z0+0.06),st.meanAir);
-    // нагрев воздуха, проходящего через радиатор СЖО (для отображения притока)
     const rad=this._heater('rad');
     const flow=Math.max(0.008,this.pw.intakeM3h/3600);
     this.radDT=fin(Math.min(24,this.WradEff/(flow*1.2*1005)),0);
